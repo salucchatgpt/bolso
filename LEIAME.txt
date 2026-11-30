@@ -1,0 +1,25 @@
+BOLSO WEB - controle financeiro no navegador (Android, iPhone e PC)
+
+Seus dados ficam SO no aparelho (nada vai para a internet). Funciona offline.
+
+COMO COLOCAR NO AR (gratis, 2 minutos) - o app precisa estar em um endereco https para instalar no celular:
+  Opcao A - Netlify Drop: entre em app.netlify.com/drop, arraste esta PASTA inteira. Pronto: voce recebe um link.
+  Opcao B - GitHub Pages: crie um repositorio, envie estes arquivos, ative Settings > Pages.
+  Opcao C - Cloudflare Pages / Vercel: mesmo processo (pasta estatica, sem build).
+
+COMO INSTALAR NO CELULAR
+  Android (Chrome): abra o link > menu (3 pontos) > "Instalar app" / "Adicionar a tela inicial".
+  iPhone (Safari):  abra o link > botao Compartilhar > "Adicionar a Tela de Inicio".
+  (No iPhone, instale o app: sem instalar, o Safari pode apagar os dados depois de 7 dias sem uso.)
+
+TESTAR NO PC SEM HOSPEDAR: dentro da pasta, rode  python -m http.server 8000  e abra http://localhost:8000
+  (abrir o index.html com dois cliques tambem funciona, mas sem modo offline/instalavel)
+
+LEVAR SEUS DADOS
+  - Da planilha Excel: Ajustes > Importar planilha do Excel (original ou v2).
+  - Do Bolso do PC: no PC, menu "Arquivo e opcoes" > "Exportar para o Bolso Web"; no celular,
+    Ajustes > Restaurar backup do Bolso (.json).
+  - PC e celular NAO sincronizam sozinhos: use backup (.json) para mover dados entre aparelhos.
+  - Faca backup de vez em quando (Ajustes > Exportar backup). Limpar os dados do navegador apaga tudo.
+
+ATUALIZAR O APP DEPOIS: troque o numero VERSAO em sw.js (ex.: bolso-web-2) e publique de novo.

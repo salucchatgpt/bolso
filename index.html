@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Bolso - controle financeiro</title>
+<title>Bolso — by saluctech</title>
 <meta name="theme-color" content="#1f7a9c">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -151,6 +151,8 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
 #toast.on{opacity:1}
 .aviso{background:var(--pctbg);color:var(--pct);padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:13px}
 a{color:var(--accent)}
+.banner{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--pctbg);color:var(--pct);border:0;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:13px;font-weight:600;cursor:pointer;width:100%;text-align:left}
+.banner .btn{color:var(--fg)}
 </style>
 </head>
 <body>
@@ -188,6 +190,8 @@ const RECEITAS_PADRAO = ["Salário","Freelance/Autônomo","Investimentos","Outro
 const FORMAS_PADRAO = ["Pix","Dinheiro","Débito","Crédito","Boleto","Transferência"];
 const SEM_CATEGORIA = "Sem categoria na lista";
 const CHAVE = "bolso_web_v1";
+const CHAVE_COPIA = "bolso_web_v1_copia_antes_da_v2";
+const VERSAO_DADOS = 2, VERSAO_APP = "1.1.0", ASSINATURA = "by saluctech", LIMITE_PENDENCIAS = 120;
 const PALETA = ["#2E86AB","#3FA796","#F2C14E","#E4572E","#8E6C8A","#6C9A8B","#D1495B","#EDAE49","#00798C","#30638E","#7A7A7A","#B9C4C7"];
 const VERDE = "#3FA796", LARANJA = "#E4572E";
 
@@ -255,27 +259,40 @@ let falhaGravar = false;
 
 function semear() {
   return {
-    app: "bolso", versao: 1, prox: 1,
-    config: { meta_poupanca: 0.2, tema: "auto", boas_vindas: false },
+    app: "bolso", versao: VERSAO_DADOS, prox: 1,
+    config: { meta_poupanca: 0.2, tema: "auto", boas_vindas: false, criado_em: hojeISO() },
     categorias: [
       ...DESPESAS_PADRAO.map(([nome, natureza]) => ({ nome, tipo: "Despesa", natureza })),
       ...RECEITAS_PADRAO.map((nome) => ({ nome, tipo: "Receita", natureza: "Variável" })),
     ],
-    formas: [...FORMAS_PADRAO], lancamentos: [], parcelamentos: [], metas: [], orcamento: {}, recorrentes: [],
+    formas: [...FORMAS_PADRAO], lancamentos: [], parcelamentos: [], metas: [], orcamento: {}, recorrentes: [], ocorrencias: [],
   };
 }
 function normalizar(o) {
   const base = semear();
   const d = { ...base, ...o, config: { ...base.config, ...(o.config || {}) } };
-  for (const k of ["categorias", "formas", "lancamentos", "parcelamentos", "metas", "recorrentes"]) if (!Array.isArray(d[k])) d[k] = [];
+  for (const k of ["categorias", "formas", "lancamentos", "parcelamentos", "metas", "recorrentes", "ocorrencias"]) if (!Array.isArray(d[k])) d[k] = [];
+  d.recorrentes.forEach((r) => { r.confirmar = !!r.confirmar; });
+  d.versao = VERSAO_DADOS;
   if (!d.orcamento || typeof d.orcamento !== "object" || Array.isArray(d.orcamento)) d.orcamento = {};
   d.parcelamentos.forEach((p) => { if (!Array.isArray(p.pagas)) p.pagas = []; });
   const maior = Math.max(0, ...["lancamentos", "parcelamentos", "metas", "recorrentes"].flatMap((k) => d[k].map((x) => +x.id || 0)));
   d.prox = Math.max(+d.prox || 1, maior + 1);
   return d;
 }
+let migrouAgora = false;
 function carregar() {
-  try { const t = localStorage.getItem(CHAVE); if (t) return normalizar(JSON.parse(t)); } catch (e) { /* storage bloqueado ou corrompido */ }
+  try {
+    const t = localStorage.getItem(CHAVE);
+    if (t) {
+      const o = JSON.parse(t);
+      if ((o.versao || 1) < VERSAO_DADOS) {   // dados da versão 1.0: guarda uma cópia de segurança antes de migrar
+        migrouAgora = true;
+        try { if (!localStorage.getItem(CHAVE_COPIA)) localStorage.setItem(CHAVE_COPIA, t); } catch (e) { /* sem espaço: segue sem a cópia */ }
+      }
+      return normalizar(o);
+    }
+  } catch (e) { /* storage bloqueado ou corrompido */ }
   return semear();
 }
 function salvar() {
@@ -365,7 +382,7 @@ function atualizarLanc(id, l) {
   const r = D.lancamentos.find((x) => x.id === id);
   Object.assign(r, { data: l.data, tipo: l.tipo, categoria: l.categoria, descricao: (l.descricao || "").trim(), forma: l.forma || "", valor: r2(l.valor) });
 }
-const excluirLanc = (id) => { D.lancamentos = D.lancamentos.filter((l) => l.id !== id); };
+const excluirLanc = (id) => { D.ocorrencias = D.ocorrencias.filter((o) => o.lancamento_id !== id); D.lancamentos = D.lancamentos.filter((l) => l.id !== id); };
 function listarLanc({ ano, mes, tipo, cat, texto } = {}) {
   let r = D.lancamentos;
   if (ano && mes) r = r.filter((l) => l.data.startsWith(ym(ano, mes)));
@@ -450,13 +467,67 @@ function validarRec(r) {
 }
 function salvarRec(id, r) {
   validarRec(r);
-  const dados = { descricao: r.descricao.trim(), tipo: r.tipo, categoria: r.categoria, forma: r.forma || "", valor: r2(r.valor), dia: r.dia, inicio: r.inicio, fim: r.fim || null, ativo: !!r.ativo };
+  const dados = { descricao: r.descricao.trim(), tipo: r.tipo, categoria: r.categoria, forma: r.forma || "", valor: r2(r.valor), dia: r.dia, inicio: r.inicio, fim: r.fim || null, ativo: !!r.ativo, confirmar: !!r.confirmar };
   if (id) Object.assign(D.recorrentes.find((x) => x.id === id), dados);
   else D.recorrentes.push({ id: novoId(), ...dados, ultimo_gerado: null });
 }
+const excluirRec = (id) => { D.recorrentes = D.recorrentes.filter((x) => x.id !== id); D.ocorrencias = D.ocorrencias.filter((o) => o.recorrente_id !== id); };
+/* meses de recorrentes que já têm lançamento ou foram pulados: Set de "id|AAAA-MM" */
+function resolvidos() {
+  const ids = new Set(D.lancamentos.map((l) => l.id)), res = new Set();
+  for (const o of D.ocorrencias) if (o.status === "pulado" || ids.has(o.lancamento_id)) res.add(`${o.recorrente_id}|${o.ano_mes}`);
+  for (const l of D.lancamentos) if (l.recorrente_id != null) res.add(`${l.recorrente_id}|${l.data.slice(0, 7)}`);
+  return res;
+}
+const dataOcorrencia = (r, a, m) => `${a}-${pad(m)}-${pad(Math.min(r.dia, diasNoMes(a, m)))}`;
+const porData = (x, y) => (x.data < y.data ? -1 : x.data > y.data ? 1 : x.descricao.localeCompare(y.descricao, "pt-BR"));
+function ocorrencia(r, a, m, hoje, res) {
+  const data = dataOcorrencia(r, a, m), k = ym(a, m);
+  if (data < r.inicio || (r.fim && data > r.fim) || res.has(`${r.id}|${k}`)) return null;
+  let estado;
+  if (r.confirmar) estado = data <= hoje ? "Pendente" : "Previsto";
+  else if (data > hoje) estado = "Previsto";   // automático: vira lançamento sozinho quando o dia chega
+  else return null;
+  return { recorrente_id: r.id, ano_mes: k, data, descricao: r.descricao, tipo: r.tipo, categoria: r.categoria, forma: r.forma, valor: r.valor, estado, confirmar: !!r.confirmar };
+}
+/* recorrentes do mês que ainda NÃO contam como realizados (previstos e pendentes de confirmação) */
+function previstosMes(a, m, hoje = hojeISO()) {
+  const res = resolvidos();
+  return D.recorrentes.filter((r) => r.ativo).map((r) => ocorrencia(r, a, m, hoje, res)).filter(Boolean).sort(porData);
+}
+/* "com confirmação" cujo dia já chegou e ainda não foram confirmados nem pulados (todos os meses) */
+function pendencias(hoje = hojeISO()) {
+  const res = resolvidos(), [ha, hm] = hoje.split("-").map(Number), out = [];
+  for (const r of D.recorrentes.filter((x) => x.ativo && x.confirmar)) {
+    let [a, m] = r.inicio.split("-").map(Number);
+    for (let i = 0; i < LIMITE_PENDENCIAS && idxMes(a, m) <= idxMes(ha, hm); i++) {
+      const o = ocorrencia(r, a, m, hoje, res); if (o && o.estado === "Pendente") out.push(o);
+      [a, m] = somarMeses(a, m, 1);
+    }
+  }
+  return out.sort(porData);
+}
+function checarOcorrencia(rid, k) {
+  const r = D.recorrentes.find((x) => x.id === rid);
+  if (!r) throw new Error("Esse recorrente não existe mais.");
+  if (resolvidos().has(`${rid}|${k}`)) throw new Error("Esse mês já foi resolvido.");
+  return r;
+}
+function confirmarOcorrencia(rid, k, data, valor) {   // "Fiz": cria o lançamento real do mês
+  const r = checarOcorrencia(rid, k), [a, m] = k.split("-").map(Number);
+  const l = inserirLanc({ data: data || dataOcorrencia(r, a, m), tipo: r.tipo, categoria: r.categoria, descricao: r.descricao, forma: r.forma, valor: valor == null ? r.valor : valor, recorrente_id: rid });
+  D.ocorrencias = D.ocorrencias.filter((o) => !(o.recorrente_id === rid && o.ano_mes === k));
+  D.ocorrencias.push({ recorrente_id: rid, ano_mes: k, status: "confirmado", lancamento_id: l.id });
+  return l.id;
+}
+function pularOcorrencia(rid, k) {   // "Não fiz este mês"
+  checarOcorrencia(rid, k);
+  D.ocorrencias = D.ocorrencias.filter((o) => !(o.recorrente_id === rid && o.ano_mes === k));
+  D.ocorrencias.push({ recorrente_id: rid, ano_mes: k, status: "pulado", lancamento_id: null });
+}
 function gerarRecorrentes(hoje = hojeISO()) {
-  const [ha, hm] = hoje.split("-").map(Number); let criados = 0;
-  for (const r of D.recorrentes.filter((x) => x.ativo)) {
+  const [ha, hm] = hoje.split("-").map(Number), res = resolvidos(); let criados = 0;
+  for (const r of D.recorrentes.filter((x) => x.ativo && !x.confirmar)) {
     let a, m;
     if (r.ultimo_gerado) { const [ua, um] = r.ultimo_gerado.split("-").map(Number); [a, m] = somarMeses(ua, um, 1); }
     else { [a, m] = r.inicio.split("-").map(Number); }
@@ -464,12 +535,19 @@ function gerarRecorrentes(hoje = hojeISO()) {
     while (idxMes(a, m) <= idxMes(ha, hm)) {
       const data = `${a}-${pad(m)}-${pad(Math.min(r.dia, diasNoMes(a, m)))}`;
       if (data > hoje || (r.fim && data > r.fim)) break;
-      if (data >= r.inicio) { inserirLanc({ data, tipo: r.tipo, categoria: r.categoria, descricao: r.descricao, forma: r.forma, valor: r.valor, recorrente_id: r.id }); criados++; }
+      if (data >= r.inicio && !res.has(`${r.id}|${ym(a, m)}`)) { inserirLanc({ data, tipo: r.tipo, categoria: r.categoria, descricao: r.descricao, forma: r.forma, valor: r.valor, recorrente_id: r.id }); res.add(`${r.id}|${ym(a, m)}`); criados++; }
       ultimo = ym(a, m); [a, m] = somarMeses(a, m, 1);
     }
     r.ultimo_gerado = ultimo;
   }
   return criados;
+}
+
+/* --- lembrete de backup --- */
+function diasParaLembrarBackup(hoje = hojeISO(), limite = 30) {
+  if (vazioTudo() || D.config.lembrete_visto === hoje) return null;
+  const d = diasEntre(D.config.ultimo_backup || D.config.criado_em || hoje, hoje);
+  return d >= limite ? d : null;
 }
 
 /* --- cálculos do painel --- */
@@ -486,37 +564,41 @@ function gastoPorCategoria(a, m) {
   for (const k in g) g[k] = r2(g[k]);
   return g;
 }
-function serieAno(ano) {
-  const out = []; let acum = 0;
+function serieAno(ano, hoje = hojeISO()) {
+  const out = []; let acum = 0, acumProj = 0;
   for (let mes = 1; mes <= 12; mes++) {
     let [rec, desp] = totaisLanc(ano, mes);
     for (const p of D.parcelamentos) { const n = idxMes(ano, mes) - idxMes(p.ano_ini, p.mes_ini) + 1; if (n >= 1 && n <= p.n_parcelas) desp += p.valor_parcela; }
     const saldo = r2(rec - desp); acum = r2(acum + saldo);
-    out.push({ mes, receitas: r2(rec), despesas: r2(desp), saldo, acumulado: acum });
+    const pv = previstosMes(ano, mes, hoje), pr = r2(pv.filter((o) => o.tipo === "Receita").reduce((t, o) => t + o.valor, 0)), pd = r2(pv.filter((o) => o.tipo === "Despesa").reduce((t, o) => t + o.valor, 0));
+    const saldoProj = r2(saldo + pr - pd); acumProj = r2(acumProj + saldoProj);
+    out.push({ mes, receitas: r2(rec), despesas: r2(desp), saldo, acumulado: acum, prev_receitas: pr, prev_despesas: pd, saldo_proj: saldoProj, acumulado_proj: acumProj });
   }
   return out;
 }
-function orcamentoMes(a, m) {
-  const gastos = gastoPorCategoria(a, m);
+function orcamentoMes(a, m, hoje = hojeISO()) {
+  const gastos = gastoPorCategoria(a, m), prev = {};
+  for (const o of previstosMes(a, m, hoje)) if (o.tipo === "Despesa") prev[o.categoria] = r2((prev[o.categoria] || 0) + o.valor);
   const linhas = categorias("Despesa").map((c) => {
     const gasto = gastos[c.nome] || 0, o = D.orcamento[c.nome] || 0;
     const sit = o <= 0 ? "Sem orçamento" : gasto > o ? "Estourou" : gasto >= 0.8 * o ? "Atenção" : "OK";
-    return { categoria: c.nome, natureza: c.natureza, orcamento: o, gasto, saldo: o > 0 ? r2(o - gasto) : null, pct: o > 0 ? gasto / o : null, situacao: sit };
+    return { categoria: c.nome, natureza: c.natureza, orcamento: o, gasto, saldo: o > 0 ? r2(o - gasto) : null, pct: o > 0 ? gasto / o : null, situacao: sit, previsto: prev[c.nome] || 0 };
   });
   const totalOrc = linhas.reduce((s, l) => s + l.orcamento, 0), gastoOrc = linhas.filter((l) => l.orcamento > 0).reduce((s, l) => s + l.gasto, 0);
   return { linhas, total_orcamento: r2(totalOrc), total_gasto: r2(Object.values(gastos).reduce((s, v) => s + v, 0)),
     pct_usado: totalOrc > 0 ? gastoOrc / totalOrc : null, estouradas: linhas.filter((l) => l.situacao === "Estourou").length };
 }
-function resumoMes(a, m) {
+function resumoMes(a, m, hoje = hojeISO()) {
+  const previstos = previstosMes(a, m, hoje), prevRec = r2(previstos.filter((o) => o.tipo === "Receita").reduce((t, o) => t + o.valor, 0)), prevDesp = r2(previstos.filter((o) => o.tipo === "Despesa").reduce((t, o) => t + o.valor, 0));
   const [rec, desp] = totaisMes(a, m), [aa, am] = somarMeses(a, m, -1), [recAnt, despAnt] = totaisMes(aa, am);
   const gastos = gastoPorCategoria(a, m); let listados = 0; const cats = [];
   for (const c of categorias("Despesa")) { const v = gastos[c.nome] || 0; listados += v; cats.push({ nome: c.nome, valor: v, natureza: c.natureza }); }
   const sem = r2(Math.max(desp - listados, 0));
   if (sem > 0) cats.push({ nome: SEM_CATEGORIA, valor: sem, natureza: "Variável" });
   cats.forEach((c) => { c.pct = desp > 0 ? c.valor / desp : 0; });
-  const fixas = r2(cats.filter((c) => c.natureza === "Fixa").reduce((s, c) => s + c.valor, 0)), orc = orcamentoMes(a, m), parcs = parcelasAtivas(a, m);
+  const fixas = r2(cats.filter((c) => c.natureza === "Fixa").reduce((s, c) => s + c.valor, 0)), orc = orcamentoMes(a, m, hoje), parcs = parcelasAtivas(a, m);
   return {
-    receitas: rec, despesas: desp, saldo: r2(rec - desp), pct_poupado: rec > 0 ? (rec - desp) / rec : 0,
+    receitas: rec, despesas: desp, saldo: r2(rec - desp), prev_receitas: prevRec, prev_despesas: prevDesp, previstos, saldo_previsto: r2(rec + prevRec - desp - prevDesp), n_pendentes: pendencias(hoje).length, pct_poupado: rec > 0 ? (rec - desp) / rec : 0,
     var_receitas: recAnt > 0 ? rec / recAnt - 1 : null, var_despesas: despAnt > 0 ? desp / despAnt - 1 : null,
     categorias: cats, fixas, variaveis: r2(desp - fixas), orc_pct_usado: orc.pct_usado, orc_estouradas: orc.estouradas,
     parcelas_pendentes: r2(parcs.filter((p) => p.status_mes === "Pendente").reduce((s, p) => s + p.valor_parcela, 0)),
@@ -698,7 +780,7 @@ const PAGINAS = {
   parc: { titulo: "Parcelamentos", periodo: true, icone: "M3 7h18v12H3zM3 11h18M7 15h4" },
   orc: { titulo: "Orçamento", periodo: true, icone: "M12 3a9 9 0 1 0 9 9h-9zM15 3.5A9 9 0 0 1 20.5 9H15z" },
   metas: { titulo: "Metas", periodo: false, icone: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" },
-  rec: { titulo: "Recorrentes", periodo: false, icone: "M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5" },
+  rec: { titulo: "Recorrentes", periodo: true, icone: "M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5" },
   cats: { titulo: "Categorias", periodo: false, icone: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" },
   ajustes: { titulo: "Ajustes e arquivos", periodo: false, icone: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z" },
   mais: { titulo: "Mais", periodo: false, icone: "M5 12h.01M12 12h.01M19 12h.01" },
@@ -908,16 +990,29 @@ function formRec(reg) {
       { id: "inicio", tipo: "date", label: "Começa em", valor: reg?.inicio || hojeISO().slice(0, 8) + "01" },
       { id: "fim", tipo: "date", label: "Termina em (opcional)", valor: reg?.fim || "" },
       { id: "ativo", tipo: "check", texto: "Ativo", valor: reg ? reg.ativo : true },
+      { id: "confirmar", tipo: "check", texto: "Pedir confirmação todo mês", valor: reg ? reg.confirmar : false, ajuda: "Marcado: o gasto só entra na conta depois que você confirmar (ex.: manicure, diarista, gastos que nem sempre acontecem). Desmarcado: é criado sozinho quando o dia chega (ex.: aluguel, salário)." },
     ],
     aoMudar(t, v) { if (t.closest("[data-seg]")) trocarOpcoes("f_categoria", nomesCat(v.tipo), "", false); },
     aoSalvar(v) {
       if (!/^\d+$/.test(String(v.dia).trim())) throw new Error("O dia do mês precisa ser um número de 1 a 31.");
-      const r = { tipo: v.tipo, descricao: v.descricao, categoria: (nomesCat(v.tipo).find((c) => ci(c, v.categoria)) || v.categoria), forma: v.forma, valor: parseValor(v.valor), dia: +v.dia, inicio: parseData(v.inicio), fim: v.fim ? parseData(v.fim) : null, ativo: v.ativo };
+      const r = { tipo: v.tipo, descricao: v.descricao, categoria: (nomesCat(v.tipo).find((c) => ci(c, v.categoria)) || v.categoria), forma: v.forma, valor: parseValor(v.valor), dia: +v.dia, inicio: parseData(v.inicio), fim: v.fim ? parseData(v.fim) : null, ativo: v.ativo, confirmar: v.confirmar };
       validarRec(r); garantirCat(r.tipo, r.categoria); garantirForma(r.forma);
       salvarRec(reg?.id, r); gerarRecorrentes(); salvar(); render(); toast("Recorrente salvo");
     },
-    extras: reg ? [{ txt: "Excluir", perigo: true, fn: () => { if (!confirm("Excluir esse recorrente? (Os lançamentos que ele já criou continuam.)")) return false; D.recorrentes = D.recorrentes.filter((x) => x.id !== reg.id); salvar(); render(); } }] : [],
+    extras: reg ? [{ txt: "Excluir", perigo: true, fn: () => { if (!confirm("Excluir esse recorrente? (Os lançamentos que ele já criou continuam.)")) return false; excluirRec(reg.id); salvar(); render(); } }] : [],
     foco: !!reg,
+  });
+}
+function formConfirmar(rid, k) {
+  const r = D.recorrentes.find((x) => x.id === rid); if (!r) return;
+  const [a, m] = k.split("-").map(Number);
+  abrirForm({
+    titulo: "Confirmar lançamento", nota: `${r.descricao} · ${r.categoria} · ${MESES[m - 1]}/${a}. Ajuste o valor se foi diferente do previsto. Ao confirmar, o gasto entra na conta do mês.`,
+    campos: [{ id: "data", tipo: "date", label: "Data", valor: dataOcorrencia(r, a, m) }, { id: "valor", tipo: "money", label: "Valor (R$)", valor: numTxt(r.valor) }],
+    salvarTxt: "Confirmar",
+    aoSalvar(v) { confirmarOcorrencia(rid, k, parseData(v.data), parseValor(v.valor)); salvar(); render(); toast("Lançamento confirmado"); },
+    extras: [{ txt: "Não fiz este mês", fn: () => { pularOcorrencia(rid, k); salvar(); render(); toast("Mês pulado"); } }],
+    foco: false,
   });
 }
 function formNome(titulo, inicial, comNat, aoOk, aoExcluir) {
@@ -948,20 +1043,25 @@ function eixos(w, h, lo, hi, ml = 38, mr = 6, mt = 8, mb = 22) {
   return { x0, x1, y0, y1, Y, grade };
 }
 function svgBarras(serie, sel, w) {
-  const h = 210, vmax = Math.max(0, ...serie.map((m) => Math.max(m.receitas, m.despesas))), e = eixos(w, h, 0, vmax), gw = (e.x1 - e.x0) / 12, bw = gw * 0.3;
+  const h = 210, vmax = Math.max(0, ...serie.map((m) => Math.max(m.receitas + m.prev_receitas, m.despesas + m.prev_despesas))), e = eixos(w, h, 0, vmax), gw = (e.x1 - e.x0) / 12, bw = gw * 0.3;
   let g = `<rect x="${e.x0 + (sel - 1) * gw}" y="${e.y0}" width="${gw}" height="${e.y1 - e.y0}" fill="var(--sel)"/>` + e.grade;
+  const barra = (x, real, prev, cor) => {
+    let t = "";
+    if (real > 0) t += `<rect x="${x.toFixed(1)}" y="${e.Y(real).toFixed(1)}" width="${bw.toFixed(1)}" height="${(e.y1 - e.Y(real)).toFixed(1)}" fill="${cor}" rx="1.5"/>`;
+    if (prev > 0) t += `<rect x="${x.toFixed(1)}" y="${e.Y(real + prev).toFixed(1)}" width="${bw.toFixed(1)}" height="${(e.Y(real) - e.Y(real + prev)).toFixed(1)}" fill="${cor}" fill-opacity=".4" rx="1.5"/>`;
+    return t;
+  };
   serie.forEach((m, i) => {
     const mx = e.x0 + i * gw + gw / 2;
-    if (m.receitas > 0) g += `<rect x="${(mx - bw - 1).toFixed(1)}" y="${e.Y(m.receitas).toFixed(1)}" width="${bw.toFixed(1)}" height="${(e.y1 - e.Y(m.receitas)).toFixed(1)}" fill="${VERDE}" rx="1.5"/>`;
-    if (m.despesas > 0) g += `<rect x="${(mx + 1).toFixed(1)}" y="${e.Y(m.despesas).toFixed(1)}" width="${bw.toFixed(1)}" height="${(e.y1 - e.Y(m.despesas)).toFixed(1)}" fill="${LARANJA}" rx="1.5"/>`;
+    g += barra(mx - bw - 1, m.receitas, m.prev_receitas, VERDE) + barra(mx + 1, m.despesas, m.prev_despesas, LARANJA);
     g += `<text x="${mx.toFixed(1)}" y="${h - 7}" text-anchor="middle" font-size="9.5" fill="var(--muted)">${MESES[i].slice(0, 3)}</text>`;
   });
   return `<svg viewBox="0 0 ${w} ${h}">${g}</svg>`;
 }
 function svgLinha(serie, sel, w) {
-  const h = 210, vals = [0, ...serie.flatMap((m) => [m.saldo, m.acumulado])], e = eixos(w, h, Math.min(...vals), Math.max(...vals)), gw = (e.x1 - e.x0) / 12;
+  const h = 210, vals = [0, ...serie.flatMap((m) => [m.saldo_proj, m.acumulado_proj])], e = eixos(w, h, Math.min(...vals), Math.max(...vals)), gw = (e.x1 - e.x0) / 12;
   let g = e.grade + `<line x1="${e.x0 + (sel - 0.5) * gw}" x2="${e.x0 + (sel - 0.5) * gw}" y1="${e.y0}" y2="${e.y1}" stroke="var(--muted)" stroke-dasharray="3 3"/>`;
-  for (const [k, cor] of [["saldo", "#2E86AB"], ["acumulado", "#F2C14E"]]) {
+  for (const [k, cor] of [["saldo_proj", "#2E86AB"], ["acumulado_proj", "#F2C14E"]]) {
     const pts = serie.map((m, i) => [e.x0 + i * gw + gw / 2, e.Y(m[k])]);
     g += `<polyline points="${pts.map((p) => p.map((n) => n.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${cor}" stroke-width="2.2" stroke-linejoin="round"/>` + pts.map((p) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3" fill="${cor}" stroke="var(--panel)"/>`).join("");
   }
@@ -979,6 +1079,13 @@ let _ro; function observarGraficos() { _ro?.disconnect(); if (!window.ResizeObse
 
 /* --- páginas --- */
 const kpi = (cls, t, v, n = "", nCls = "", acao = "") => `<div class="kpi ${cls}"${acao ? ` data-a="${acao}" style="cursor:pointer"` : ""}><div class="t">${t}</div><div class="v">${v}</div><div class="n ${nCls}">${n}</div></div>`;
+function bannersPainel(r) {
+  let h = "";
+  if (r.n_pendentes) h += `<button class="banner" data-a="nav" data-p="rec"><span>⏰ ${r.n_pendentes} item(ns) para confirmar em Recorrentes</span><span>›</span></button>`;
+  const d = diasParaLembrarBackup();
+  if (d != null) h += `<div class="banner" style="cursor:default"><span>💾 Faz ${d} dias que você não faz backup dos seus dados.</span><span style="white-space:nowrap"><button class="btn peq" data-a="exportJson">Fazer agora</button> <button class="btn peq" data-a="adiarBackup">Depois</button></span></div>`;
+  return h;
+}
 function pPainel() {
   const r = resumoMes(ui.ano, ui.mes), a = ui.ano, m = ui.mes;
   const variacao = (v, bomAlto) => v == null ? ["sem dados no mês anterior", ""] : [`${v >= 0 ? "▲" : "▼"} ${Math.abs(v * 100).toFixed(0)}% vs mês anterior`, (v >= 0) === bomAlto ? "bom" : "ruim"];
@@ -990,18 +1097,21 @@ function pPainel() {
   const fatias = r.categorias.filter((c) => c.valor > 0).sort((x, y) => y.valor - x.valor).map((c, i) => ({ nome: c.nome, valor: c.valor, cor: PALETA[i % PALETA.length] }));
   const totalDesp = fatias.reduce((s, f) => s + f.valor, 0);
   const metas = listarMetas().filter((x) => x.status !== "Concluída").slice(0, 3);
-  return `<div class="grade g4">${kpi("rec", "Receitas do mês", fmtMoeda(r.receitas), tr, cr)}${kpi("desp", "Despesas do mês", fmtMoeda(r.despesas), td, cd)}
-    ${kpi("saldo", "Saldo do mês", fmtMoeda(r.saldo), neg ? "Gastou mais do que ganhou" : "Saldo positivo", neg ? "ruim" : "")}${kpi("pct", "% poupado no mês", pctV, pctN + " (toque p/ mudar)", pctC, "metaPoup")}</div>
+  return `${bannersPainel(r)}<div class="grade g4">${kpi("rec", "Receitas do mês", fmtMoeda(r.receitas), tr + (r.prev_receitas ? `<br>+ ${fmtMoeda(r.prev_receitas)} previstos` : ""), cr)}${kpi("desp", "Despesas do mês", fmtMoeda(r.despesas), td + (r.prev_despesas ? `<br>+ ${fmtMoeda(r.prev_despesas)} previstos` : ""), cd)}
+    ${kpi("saldo", "Saldo do mês", fmtMoeda(r.saldo), (neg ? "Gastou mais do que ganhou" : "Saldo positivo") + (r.previstos.length ? `<br>Previsto no mês: ${fmtMoeda(r.saldo_previsto)}` : ""), neg ? "ruim" : "")}${kpi("pct", "% poupado no mês", pctV, pctN + " (toque p/ mudar)", pctC, "metaPoup")}</div>
   <div class="grade g4">${kpi("neutro mini", "Despesas fixas", fmtMoeda(r.fixas))}${kpi("neutro mini", "Despesas variáveis", fmtMoeda(r.variaveis))}
     ${kpi("neutro mini", "Orçamento usado", r.orc_pct_usado != null ? pct(r.orc_pct_usado) : "—", r.orc_pct_usado != null ? "das categorias com orçamento" : "defina em Orçamento", r.orc_pct_usado > 1 ? "ruim" : "")}${kpi("neutro mini", "Categorias estouradas", String(r.orc_estouradas), "", r.orc_estouradas ? "ruim" : "")}</div>
   <div class="grade g2d">
   <div class="card"><h2>Despesas por categoria — ${MESES[m - 1]}</h2>${fatias.length ? `<div class="pizza">${svgPizza(fatias)}<div class="leg">${fatias.map((f) => `<div><i style="background:${f.cor}"></i><span>${esc(f.nome)}</span><b style="font-weight:600">${fmtMoeda(f.valor)}</b><small style="width:34px;text-align:right">${(f.valor / totalDesp * 100).toFixed(0)}%</small></div>`).join("")}</div></div>` : `<div class="vazio">Sem despesas neste mês</div>`}</div>
-  <div class="card"><h2>Receitas × despesas em ${a}</h2><div class="legenda"><span><i style="background:${VERDE}"></i>Receitas</span><span><i style="background:${LARANJA}"></i>Despesas</span></div><div class="chart" data-g="barras"></div></div>
-  <div class="card"><h2>Evolução do saldo em ${a}</h2><div class="legenda"><span><i style="background:#2E86AB"></i>Saldo do mês</span><span><i style="background:#F2C14E"></i>Saldo acumulado</span></div><div class="chart" data-g="linha"></div></div>
+  <div class="card"><h2>Receitas × despesas em ${a}</h2><div class="legenda"><span><i style="background:${VERDE}"></i>Receitas</span><span><i style="background:${LARANJA}"></i>Despesas</span><span><i style="background:#999;opacity:.45"></i>Previsto (tom claro)</span></div><div class="chart" data-g="barras"></div></div>
+  <div class="card"><h2>Evolução do saldo em ${a}</h2><div class="legenda"><span><i style="background:#2E86AB"></i>Saldo do mês</span><span><i style="background:#F2C14E"></i>Saldo acumulado</span><span>(inclui previstos)</span></div><div class="chart" data-g="linha"></div></div>
   <div class="card"><h2>Parcelas e metas</h2>
     <div class="linha-kv"><span class="muted">Falta pagar este mês</span><b class="${r.parcelas_pendentes ? "cor-desp" : ""}">${fmtMoeda(r.parcelas_pendentes)}</b></div>
     <div class="linha-kv"><span class="muted">Já pago este mês</span><b class="${r.parcelas_pagas ? "cor-rec" : ""}">${fmtMoeda(r.parcelas_pagas)}</b></div>
     <div class="linha-kv"><span class="muted">Total em aberto (todas as compras)</span><b>${fmtMoeda(r.parcelas_em_aberto)}</b></div>
+    <div class="linha-kv"><span class="muted">Receitas previstas (recorrentes)</span><b>${fmtMoeda(r.prev_receitas)}</b></div>
+    <div class="linha-kv"><span class="muted">Despesas previstas (recorrentes)</span><b>${fmtMoeda(r.prev_despesas)}</b></div>
+    <div class="linha-kv"><span class="muted">Saldo previsto do mês</span><b class="${r.saldo_previsto < 0 ? "cor-desp" : ""}">${fmtMoeda(r.saldo_previsto)}</b></div>
     <h2 style="margin-top:12px">Metas em andamento</h2>${metas.length ? metas.map((x) => `<div style="margin-bottom:8px"><div class="linha-kv" style="padding:0"><span class="${x.status === "Atrasada" ? "cor-desp" : ""}">${esc(x.nome)}</span><span class="muted">${pct(x.pct)} · ${x.status}</span></div><div class="prog"><i class="${x.status === "Atrasada" ? "ruim" : ""}" style="width:${Math.min(100, x.pct * 100)}%"></i></div></div>`).join("") : `<div class="muted">Nenhuma meta em andamento.</div>`}</div></div>`;
 }
 function pLanc() {
@@ -1034,9 +1144,9 @@ function pParc() {
 }
 function pOrc() {
   const o = orcamentoMes(ui.ano, ui.mes), cls = { Estourou: "ruim", Atenção: "alerta", OK: "ok", "Sem orçamento": "" };
-  return `<div class="muted" style="margin-bottom:10px;font-size:13px">Toque numa categoria para definir quanto quer gastar por mês. O gasto vem do mês selecionado e já inclui as parcelas. Atenção = 80% ou mais; Estourou = passou de 100%.</div>
+  return `<div class="muted" style="margin-bottom:10px;font-size:13px">Toque numa categoria para definir quanto quer gastar por mês. O gasto vem do mês selecionado e já inclui as parcelas. Atenção = 80% ou mais; Estourou = passou de 100%. "Previsto" são recorrentes que ainda vão acontecer: não entram no gasto nem na situação.</div>
   <div class="card nopad lista">${o.linhas.map((l) => `<button class="item" data-a="editOrc" data-cat="${esc(l.categoria)}" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(l.categoria)} <small class="muted" style="font-weight:400">${l.natureza}</small></b><span class="chip ${cls[l.situacao]}">${l.situacao}</span></div>
-    <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:3px"><span class="muted">Gasto ${fmtMoeda(l.gasto)}${l.orcamento ? " de " + fmtMoeda(l.orcamento) : ""}</span><span class="${l.saldo != null && l.saldo < 0 ? "cor-desp" : "muted"}">${l.saldo != null ? (l.saldo < 0 ? "estourou " : "sobra ") + fmtMoeda(Math.abs(l.saldo)) : ""}</span></div>
+    <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:3px"><span class="muted">Gasto ${fmtMoeda(l.gasto)}${l.orcamento ? " de " + fmtMoeda(l.orcamento) : ""}${l.previsto ? ` · previsto +${fmtMoeda(l.previsto)}` : ""}</span><span class="${l.saldo != null && l.saldo < 0 ? "cor-desp" : "muted"}">${l.saldo != null ? (l.saldo < 0 ? "estourou " : "sobra ") + fmtMoeda(Math.abs(l.saldo)) : ""}</span></div>
     ${l.pct != null ? `<div class="prog"><i class="${cls[l.situacao]}" style="width:${Math.min(100, l.pct * 100)}%"></i></div>` : ""}</button>`).join("")}</div>
   <div class="rodape-lista">Orçamento total ${fmtMoeda(o.total_orcamento)} · Gasto total no mês ${fmtMoeda(o.total_gasto)} · ${o.pct_usado != null ? pct(o.pct_usado) + " do orçamento usado" : "sem orçamento definido"} · ${o.estouradas} categoria(s) estourada(s)</div>`;
 }
@@ -1050,9 +1160,21 @@ function pMetas() {
     <div class="acoes" style="margin-top:10px"><button class="btn peq" data-a="depMeta" data-id="${m.id}">Depositar / retirar</button><button class="btn peq" data-a="editMeta" data-id="${m.id}">Editar</button></div></div>`).join("") : `<div class="card vazio">Nenhuma meta ainda.</div>`}`;
 }
 function pRec() {
-  return `<div class="muted" style="margin-bottom:10px;font-size:13px">Contas e receitas que se repetem todo mês (aluguel, salário, assinaturas). O Bolso cria o lançamento sozinho quando o dia chega. Os criados aparecem com ↻.</div>
+  const itens = new Map();
+  for (const o of pendencias()) itens.set(`${o.recorrente_id}|${o.ano_mes}`, o);
+  for (const o of previstosMes(ui.ano, ui.mes)) { const k = `${o.recorrente_id}|${o.ano_mes}`; if (!itens.has(k)) itens.set(k, o); }
+  const lista = [...itens.values()].sort((x, y) => (x.estado !== "Pendente") - (y.estado !== "Pendente") || porData(x, y));
+  const linha = (o) => {
+    const corpo = `<div class="corpo"><b>${esc(o.descricao)}</b><small>${fmtData(o.data).slice(0, 5)}/${o.data.slice(0, 4)} · ${esc(o.categoria)}</small></div><div class="dir ${o.tipo === "Receita" ? "cor-rec" : "cor-desp"}">${o.tipo === "Receita" ? "+ " : "− "}${fmtMoeda(o.valor)}<small><span class="chip ${o.estado === "Pendente" ? "alerta" : ""}">${o.estado === "Pendente" ? "Pendente — confirmar" : o.confirmar ? "Previsto (confirmar)" : "Previsto (automático)"}</span></small></div>`;
+    return o.confirmar ? `<button class="item" data-a="confirmarOc" data-rid="${o.recorrente_id}" data-k="${o.ano_mes}">${corpo}</button>` : `<div class="item" style="cursor:default">${corpo}</div>`;
+  };
+  return `<div class="titulo-sec" style="margin-top:0">A confirmar e previstos</div>
+  <div class="muted" style="margin-bottom:8px;font-size:13px">Pendente: o dia já chegou e falta você confirmar. Só entra nas despesas depois de confirmar (toque no item). Previsto: ainda vai acontecer; aparece no Painel como previsão. Automático: vira lançamento sozinho no dia.</div>
+  <div class="card nopad lista">${lista.length ? lista.map(linha).join("") : `<div class="vazio">Nada para confirmar neste mês.</div>`}</div>
+  <div class="titulo-sec">Cadastro de recorrentes</div>
+  <div class="muted" style="margin-bottom:8px;font-size:13px">Contas e receitas que se repetem todo mês. Os <b>automáticos</b> (aluguel, salário) são criados sozinhos quando o dia chega e aparecem com ↻. Os <b>com confirmação</b> (manicure, diarista) esperam você.</div>
   <div class="barra-btn"><button class="btn pri" data-a="novoRec">+ Novo recorrente</button></div>
-  <div class="card nopad lista">${D.recorrentes.length ? [...D.recorrentes].sort((a, b) => b.ativo - a.ativo || a.descricao.localeCompare(b.descricao, "pt-BR")).map((r) => `<button class="item" data-a="editRec" data-id="${r.id}"><div class="corpo"><b class="${r.ativo ? "" : "cor-mudo"}">${esc(r.descricao)}</b><small>${esc(r.categoria)} · dia ${r.dia}${r.fim ? " até " + fmtData(r.fim) : ""}${r.ativo ? "" : " · inativo"}</small></div><div class="dir ${r.ativo ? (r.tipo === "Receita" ? "cor-rec" : "cor-desp") : "cor-mudo"}">${fmtMoeda(r.valor)}</div></button>`).join("") : `<div class="vazio">Nenhum recorrente ainda.</div>`}</div>`;
+  <div class="card nopad lista">${D.recorrentes.length ? [...D.recorrentes].sort((a, b) => b.ativo - a.ativo || a.descricao.localeCompare(b.descricao, "pt-BR")).map((r) => `<button class="item" data-a="editRec" data-id="${r.id}"><div class="corpo"><b class="${r.ativo ? "" : "cor-mudo"}">${esc(r.descricao)}</b><small>${esc(r.categoria)} · dia ${r.dia} · ${r.confirmar ? "com confirmação" : "automático"}${r.fim ? " até " + fmtData(r.fim) : ""}${r.ativo ? "" : " · inativo"}</small></div><div class="dir ${r.ativo ? (r.tipo === "Receita" ? "cor-rec" : "cor-desp") : "cor-mudo"}">${fmtMoeda(r.valor)}</div></button>`).join("") : `<div class="vazio">Nenhum recorrente ainda.</div>`}</div>`;
 }
 function pCats() {
   const chips = (itens, tipo) => `<div class="chips">${itens.map((i) => `<button data-a="editCat" data-tipo="${tipo}" data-nome="${esc(i.nome)}">${esc(i.nome)}${i.natureza ? `<small class="muted">${i.natureza}</small>` : ""}</button>`).join("")}<button data-a="addCat" data-tipo="${tipo}" style="border-style:dashed;color:var(--accent)">＋ Adicionar</button></div>`;
@@ -1073,9 +1195,10 @@ function pAjustes() {
     <button class="item" data-a="exportCsv"><div class="corpo"><b>Exportar lançamentos (CSV)</b><small>Abre direto no Excel</small></div><span class="muted">›</span></button></div>
   <div class="titulo-sec">Aparência</div><div class="card"><div class="campo" style="margin:0"><label>Tema</label><select data-tema><option value="auto"${tema === "auto" ? " selected" : ""}>Automático (segue o aparelho)</option><option value="escuro"${tema === "escuro" ? " selected" : ""}>Escuro</option><option value="claro"${tema === "claro" ? " selected" : ""}>Claro</option></select></div></div>
   <div class="titulo-sec">Seus dados</div><div class="card"><div class="muted" style="font-size:13px">Tudo fica guardado só neste navegador/aparelho (${(tam / 1024).toFixed(0)} KB usados). Nada é enviado para a internet. Se você limpar os dados do navegador, ou trocar de aparelho, os dados <b>não</b> vêm junto: por isso, faça um backup de vez em quando.</div>
+    ${(() => { try { return localStorage.getItem(CHAVE_COPIA) ? `<div class="muted" style="font-size:13px;margin-top:8px">Uma cópia dos seus dados da versão anterior foi guardada automaticamente neste aparelho na atualização. <button class="btn peq" data-a="restaurarCopia">Restaurar essa cópia</button></div>` : ""; } catch (e) { return ""; } })()}
     <div class="acoes" style="justify-content:flex-start"><button class="btn perigo peq" data-a="apagarTudo">Apagar todos os dados</button></div></div>
   <input type="file" id="arq-xlsx" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><input type="file" id="arq-json" accept=".json,application/json" hidden>
-  <div class="rodape-lista" style="text-align:center">Bolso Web 1.0 · funciona offline depois de aberto uma vez</div>`;
+  <div class="rodape-lista" style="text-align:center">Bolso Web ${VERSAO_APP} · ${ASSINATURA} · funciona offline depois de aberto uma vez</div>`;
 }
 const VIEWS = { painel: pPainel, lanc: pLanc, parc: pParc, orc: pOrc, metas: pMetas, rec: pRec, cats: pCats, ajustes: pAjustes, mais: pMais };
 
@@ -1084,7 +1207,7 @@ function render() {
   $("#titulo").textContent = pg.titulo;
   $("#periodo").style.display = pg.periodo ? "" : "none";
   $("#rotulo-periodo").textContent = `${MESES[ui.mes - 1]} ${ui.ano}`;
-  $("#nav").innerHTML = `<div class="logo"><b>Bolso</b><span>controle financeiro</span></div>` + NAV_DESK.map((k) => `<button data-a="nav" data-p="${k}" class="${ui.pagina === k ? "on" : ""}">${PAGINAS[k].titulo.replace(" e arquivos", "")}</button>`).join("");
+  $("#nav").innerHTML = `<div class="logo"><b>Bolso</b><span>controle financeiro<br>${ASSINATURA}</span></div>` + NAV_DESK.map((k) => `<button data-a="nav" data-p="${k}" class="${ui.pagina === k ? "on" : ""}">${PAGINAS[k].titulo.replace(" e arquivos", "")}</button>`).join("");
   const ativaTab = ["metas", "rec", "cats", "ajustes"].includes(ui.pagina) ? "mais" : ui.pagina;
   $("#tabbar").innerHTML = NAV_TAB.map((k) => `<button data-a="nav" data-p="${k}" class="${ativaTab === k ? "on" : ""}">${svgIc(PAGINAS[k].icone)}${k === "parc" ? "Parcelas" : k === "lanc" ? "Lançamentos" : PAGINAS[k].titulo}</button>`).join("");
   $("#fab").style.display = ["painel", "lanc"].includes(ui.pagina) ? "" : "none";
@@ -1113,6 +1236,9 @@ const ACOES = {
   editMeta: (d) => formMeta(D.metas.find((m) => m.id === +d.id)),
   depMeta: (d) => formDeposito(D.metas.find((m) => m.id === +d.id)),
   novoRec: () => formRec(),
+  confirmarOc: (d) => formConfirmar(+d.rid, d.k),
+  adiarBackup: () => { D.config.lembrete_visto = hojeISO(); salvar(); render(); },
+  restaurarCopia: () => { const t = localStorage.getItem(CHAVE_COPIA); if (t && confirm("Restaurar os dados como estavam antes da atualização? Os dados atuais serão substituídos.")) { const tema = D.config.tema; D = normalizar(JSON.parse(t)); D.config.tema = tema; D.config.boas_vindas = true; gerarRecorrentes(); salvar(); aplicarTema(); render(); toast("Cópia restaurada"); } },
   editRec: (d) => formRec(D.recorrentes.find((r) => r.id === +d.id)),
   addCat: (d) => d.tipo === "Forma" ? formNome("Nova forma de pagamento", "", null, (n) => addForma(n)) : formNome(`Nova categoria de ${d.tipo.toLowerCase()}`, "", d.tipo === "Despesa" ? "Variável" : null, (n, nat) => addCategoria(n, d.tipo, nat)),
   editCat: (d) => {
@@ -1122,7 +1248,7 @@ const ACOES = {
   },
   importXlsx: () => $("#arq-xlsx").click(),
   importJson: () => $("#arq-json").click(),
-  exportJson: () => { baixar(`bolso_backup_${hojeISO()}.json`, JSON.stringify(D, null, 1), "application/json"); toast("Backup salvo"); },
+  exportJson: () => { D.config.ultimo_backup = hojeISO(); salvar(); baixar(`bolso_backup_${hojeISO()}.json`, JSON.stringify(D, null, 1), "application/json"); toast("Backup salvo"); },
   exportCsv: () => {
     const linhas = [["Data", "Tipo", "Categoria", "Descrição", "Forma de Pagamento", "Valor (R$)"], ...listarLanc().reverse().map((l) => [fmtData(l.data), l.tipo, l.categoria, l.descricao, l.forma, l.valor.toFixed(2).replace(".", ",")])];
     baixar("lancamentos.csv", "﻿" + linhas.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n"), "text/csv;charset=utf-8");
@@ -1170,7 +1296,7 @@ function boasVindas() {
   $("#folha").querySelector(".muted").style.whiteSpace = "pre-line";
 }
 function iniciar() {
-  D = carregar(); aplicarTema();
+  D = carregar(); aplicarTema(); if (migrouAgora) salvar();
   if (gerarRecorrentes()) salvar();
   render();
   setTimeout(boasVindas, 400);
@@ -1180,7 +1306,7 @@ function iniciar() {
   window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); window._instalar = e; });
   if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register("sw.js").catch(() => {});
 }
-window.Bolso = { get D() { return D; }, set D(v) { D = v; }, resumoMes, serieAno, orcamentoMes, listarParc, listarMetas, importarXlsx, render, ui, salvar, gerarRecorrentes, parseValor, parseData, fmtMoeda };
+window.Bolso = { get D() { return D; }, set D(v) { D = v; }, previstosMes, pendencias, confirmarOcorrencia, pularOcorrencia, diasParaLembrarBackup, normalizar, carregar, resumoMes, serieAno, orcamentoMes, listarParc, listarMetas, importarXlsx, render, ui, salvar, gerarRecorrentes, parseValor, parseData, fmtMoeda };
 iniciar();
 </script>
 </body>

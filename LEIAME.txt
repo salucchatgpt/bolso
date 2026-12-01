@@ -22,4 +22,4 @@ LEVAR SEUS DADOS
   - PC e celular NAO sincronizam sozinhos: use backup (.json) para mover dados entre aparelhos.
   - Faca backup de vez em quando (Ajustes > Exportar backup). Limpar os dados do navegador apaga tudo.
 
-ATUALIZAR O APP DEPOIS: troque o numero VERSAO em sw.js (ex.: bolso-web-2) e publique de novo.
+ATUALIZAR O APP DEPOIS: troque o numero VERSAO em sw.js (ex.: bolso-web-3, depois bolso-web-4) e publique de novo.

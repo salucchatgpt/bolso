@@ -1,8 +1,8 @@
 // Service worker do Bolso: guarda o app no aparelho para abrir offline.
 // Ao publicar uma versao nova do app, troque o numero de VERSAO para forcar a atualizacao.
-const VERSAO = "bolso-web-3";
+const VERSAO = "bolso-web-5";
 const ARQUIVOS = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png",
-  "./icon-maskable-512.png", "./apple-touch-icon.png"];
+  "./icon-maskable-512.png", "./apple-touch-icon.png", "./sobre.html", "./privacidade.html"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS)).then(() => self.skipWaiting()));

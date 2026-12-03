@@ -58,6 +58,7 @@ header.topo h1{font-size:20px;margin:0;flex:1 1 auto}
 .btn.peq{padding:6px 10px;font-size:13px}
 .barra-btn{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
 .novo-desk{display:none}
+.ic.nuvem{width:auto;padding:0 10px;font-size:13px;font-weight:600;color:var(--muted)}.ic.nuvem[hidden]{display:none}
 /* --- abas (celular) --- */
 #tabbar{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--border);display:flex;
   padding-bottom:env(safe-area-inset-bottom);z-index:20}
@@ -166,6 +167,7 @@ a{color:var(--accent)}
         <b id="rotulo-periodo" data-a="hoje" title="Voltar para hoje"></b>
         <button class="ic" data-a="mes" data-d="1" aria-label="Próximo mês">›</button>
       </div>
+      <button class="ic nuvem" id="nuvem" data-a="nuvem" hidden></button>
       <button class="btn pri novo-desk" data-a="novoLanc">+ Novo lançamento</button>
     </header>
     <div id="aviso-storage"></div>
@@ -190,8 +192,8 @@ const RECEITAS_PADRAO = ["Salário","Freelance/Autônomo","Investimentos","Outro
 const FORMAS_PADRAO = ["Pix","Dinheiro","Débito","Crédito","Boleto","Transferência"];
 const SEM_CATEGORIA = "Sem categoria na lista";
 const CHAVE = "bolso_web_v1";
-const CHAVE_COPIA = "bolso_web_v1_copia_antes_da_v2";
-const VERSAO_DADOS = 2, VERSAO_APP = "1.1.0", ASSINATURA = "by saluctech", LIMITE_PENDENCIAS = 120;
+const CHAVE_COPIA_V2 = "bolso_web_v1_copia_antes_da_v2", CHAVE_COPIA = "bolso_web_v1_copia_antes_da_v3";
+const VERSAO_DADOS = 3, VERSAO_APP = "1.2.0", ASSINATURA = "by saluctech", LIMITE_PENDENCIAS = 120;
 const PALETA = ["#2E86AB","#3FA796","#F2C14E","#E4572E","#8E6C8A","#6C9A8B","#D1495B","#EDAE49","#00798C","#30638E","#7A7A7A","#B9C4C7"];
 const VERDE = "#3FA796", LARANJA = "#E4572E";
 
@@ -266,6 +268,7 @@ function semear() {
       ...RECEITAS_PADRAO.map((nome) => ({ nome, tipo: "Receita", natureza: "Variável" })),
     ],
     formas: [...FORMAS_PADRAO], lancamentos: [], parcelamentos: [], metas: [], orcamento: {}, recorrentes: [], ocorrencias: [],
+    sync: { linhagem: null, t: {}, apagados: {}, deslocamento: 0, ultima: null },
   };
 }
 function normalizar(o) {
@@ -273,6 +276,9 @@ function normalizar(o) {
   const d = { ...base, ...o, config: { ...base.config, ...(o.config || {}) } };
   for (const k of ["categorias", "formas", "lancamentos", "parcelamentos", "metas", "recorrentes", "ocorrencias"]) if (!Array.isArray(d[k])) d[k] = [];
   d.recorrentes.forEach((r) => { r.confirmar = !!r.confirmar; });
+  d.sync = { ...base.sync, ...(o.sync && typeof o.sync === "object" ? o.sync : {}) };
+  if (!d.sync.t || typeof d.sync.t !== "object") d.sync.t = {};
+  if (!d.sync.apagados || typeof d.sync.apagados !== "object") d.sync.apagados = {};
   d.versao = VERSAO_DADOS;
   if (!d.orcamento || typeof d.orcamento !== "object" || Array.isArray(d.orcamento)) d.orcamento = {};
   d.parcelamentos.forEach((p) => { if (!Array.isArray(p.pagas)) p.pagas = []; });
@@ -286,20 +292,311 @@ function carregar() {
     const t = localStorage.getItem(CHAVE);
     if (t) {
       const o = JSON.parse(t);
-      if ((o.versao || 1) < VERSAO_DADOS) {   // dados da versão 1.0: guarda uma cópia de segurança antes de migrar
+      if ((o.versao || 1) < VERSAO_DADOS) {   // dados de versão anterior: guarda uma cópia de segurança antes de migrar
         migrouAgora = true;
-        try { if (!localStorage.getItem(CHAVE_COPIA)) localStorage.setItem(CHAVE_COPIA, t); } catch (e) { /* sem espaço: segue sem a cópia */ }
+        try {
+          if ((o.versao || 1) < 2 && !localStorage.getItem(CHAVE_COPIA_V2)) localStorage.setItem(CHAVE_COPIA_V2, t);
+          if (!localStorage.getItem(CHAVE_COPIA)) localStorage.setItem(CHAVE_COPIA, t);
+        } catch (e) { /* sem espaço: segue sem a cópia */ }
       }
       return normalizar(o);
     }
   } catch (e) { /* storage bloqueado ou corrompido */ }
   return semear();
 }
-function salvar() {
+function gravar() {
   try { localStorage.setItem(CHAVE, JSON.stringify(D)); falhaGravar = false; }
   catch (e) { falhaGravar = true; avisoStorage(); }
 }
-const novoId = () => D.prox++;
+function salvar() { carimbar(); gravar(); agendarSync(); }
+
+/* ====================================================================
+   SINCRONIZAÇÃO — motor de mesclagem (a ligação com o Google Drive vem depois)
+   Cada registro tem um horário de alteração; exclusões ficam registradas.
+   Ao juntar dois aparelhos, vale o registro alterado por último; lançamentos
+   novos dos dois lados entram os dois. Funciona sem internet e converge:
+   mesclar A com B dá o mesmo resultado que B com A.
+   ==================================================================== */
+const agora = () => Date.now() + ((D && D.sync && D.sync.deslocamento) || 0);
+function hash53(str, seed = 0) {   // hash de 53 bits (cyrb53): ids determinísticos, iguais em qualquer aparelho
+  let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+const idRec = (rid, k) => hash53(`rec|${rid}|${k}`);   // lançamento de um recorrente num mês: o mesmo id em todos os aparelhos
+let _ultimoId = 0;
+function novoId() { _ultimoId = Math.max(Date.now() * 1000 + Math.floor(Math.random() * 1000), _ultimoId + 1); return _ultimoId; }
+const novaLinhagem = () => (crypto.randomUUID ? crypto.randomUUID() : "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
+const COLS = { lancamentos: "l", parcelamentos: "p", metas: "m", recorrentes: "r" };
+const assinatura = (k, x) => { if (k[0] === "r" && x && typeof x === "object") { const { ultimo_gerado, ...resto } = x; return JSON.stringify(resto); } return JSON.stringify(x); };
+function visoes(d) {   // todos os dados como mapa  chave -> valor
+  const v = {};
+  for (const [c, p] of Object.entries(COLS)) for (const x of d[c]) v[`${p}:${x.id}`] = x;
+  for (const o of d.ocorrencias) v[`o:${o.recorrente_id}|${o.ano_mes}`] = o;
+  for (const c of d.categorias) v[`c:${c.tipo}|${c.nome}`] = c;
+  for (const f of d.formas) v[`f:${f}`] = f;
+  for (const [k, val] of Object.entries(d.orcamento || {})) v[`b:${k}`] = val;
+  v["g:meta_poupanca"] = Number(d.config.meta_poupanca);
+  return v;
+}
+function reordenar(local, chaveDe, v, pref) {   // mantém a ordem local e põe os novos no fim
+  const doV = Object.keys(v).filter((k) => k.startsWith(pref + ":")), noV = new Set(doV), vistos = new Set(), out = [];
+  for (const x of local) { const k = chaveDe(x); if (noV.has(k)) { out.push(clone(v[k])); vistos.add(k); } }
+  for (const k of doV.sort()) if (!vistos.has(k)) out.push(clone(v[k]));
+  return out;
+}
+function aplicarVisoes(d, v) {
+  for (const [c, p] of Object.entries(COLS)) d[c] = reordenar(d[c], (x) => `${p}:${x.id}`, v, p);
+  d.ocorrencias = reordenar(d.ocorrencias, (o) => `o:${o.recorrente_id}|${o.ano_mes}`, v, "o");
+  d.categorias = reordenar(d.categorias, (c) => `c:${c.tipo}|${c.nome}`, v, "c");
+  d.formas = reordenar(d.formas.map((f) => ({ f })), (x) => `f:${x.f}`, v, "f");
+  d.orcamento = {}; for (const k of Object.keys(v)) if (k.startsWith("b:")) d.orcamento[k.slice(2)] = v[k];
+  if ("g:meta_poupanca" in v) d.config.meta_poupanca = v["g:meta_poupanca"];
+}
+/* mesclagem pura. A e B = { v: chave->valor, t: chave->horário, ap: chave->horário da exclusão } */
+function mesclarEstado(A, B) {
+  const v = {}, t = {}, ap = {};
+  const chaves = new Set([...Object.keys(A.v), ...Object.keys(B.v), ...Object.keys(A.ap), ...Object.keys(B.ap)]);
+  for (const k of chaves) {
+    const ra = k in A.v, rb = k in B.v, ta = A.t[k] || 0, tb = B.t[k] || 0, td = Math.max(A.ap[k] || 0, B.ap[k] || 0);
+    const tr = Math.max(ra ? ta : -1, rb ? tb : -1);
+    if ((ra || rb) && tr >= td) {   // existe e não foi apagado depois (em empate, o registro vence)
+      let src;
+      if (ra && rb) src = ta > tb ? A : tb > ta ? B : (assinatura(k, A.v[k]) >= assinatura(k, B.v[k]) ? A : B);
+      else src = ra ? A : B;
+      v[k] = src.v[k];
+      if (k[0] === "r" && ra && rb) { const ua = A.v[k].ultimo_gerado || "", ub = B.v[k].ultimo_gerado || ""; v[k] = { ...src.v[k], ultimo_gerado: ua > ub ? ua : ub || null }; }
+      if (src.t[k]) t[k] = src.t[k];
+    } else if (td > 0) ap[k] = td;
+  }
+  return { v, t, ap };
+}
+
+/* carimbo: a cada salvar, compara com o que havia e marca quem mudou/foi criado/foi apagado */
+let BASE = null;
+function reiniciarBase() { BASE = {}; const v = visoes(D); for (const k in v) BASE[k] = assinatura(k, v[k]); }
+function carimbar() {
+  if (!BASE) { reiniciarBase(); return; }
+  const v = visoes(D), s = D.sync, now = agora();
+  for (const k in v) { const j = assinatura(k, v[k]); if (BASE[k] !== j) { s.t[k] = now; delete s.apagados[k]; BASE[k] = j; } }
+  for (const k in BASE) if (!(k in v)) { s.apagados[k] = now; delete s.t[k]; delete BASE[k]; }
+  const lim = now - 180 * 864e5; for (const k in s.apagados) if (s.apagados[k] < lim) delete s.apagados[k];   // exclusões com mais de 180 dias saem da lista
+}
+function estadoLocal() { return { v: visoes(D), t: D.sync.t, ap: D.sync.apagados }; }
+function montarPayload() {
+  const s = D.sync;
+  return { formato: "bolso-sync", versao: VERSAO_DADOS, linhagem: s.linhagem, atualizado: agora(), t: clone(s.t), apagados: clone(s.apagados),
+    dados: clone({ categorias: D.categorias, formas: D.formas, lancamentos: D.lancamentos, parcelamentos: D.parcelamentos, metas: D.metas, orcamento: D.orcamento, recorrentes: D.recorrentes, ocorrencias: D.ocorrencias, meta_poupanca: D.config.meta_poupanca }) };
+}
+function estadoDePayload(p) {
+  const d = normalizar({ ...p.dados, config: { meta_poupanca: p.dados.meta_poupanca } });
+  return { v: visoes(d), t: p.t || {}, ap: p.apagados || {} };
+}
+function validarPayload(p) {
+  if (!p || p.formato !== "bolso-sync" || !p.dados || !Array.isArray(p.dados.lancamentos)) throw new Error("O arquivo da nuvem não parece ser do Bolso.");
+  if ((p.versao || 0) > VERSAO_DADOS) throw new Error("Os dados da nuvem são de uma versão mais nova do Bolso. Atualize o app neste aparelho.");
+}
+function copiaSeguranca(motivo) { try { localStorage.setItem(`bolso_web_v1_copia_${motivo}`, JSON.stringify({ ...D, sync: undefined })); } catch (e) { /* sem espaço */ } }
+
+const Sync = {
+  /* 1º aparelho (ou "usar os dados deste aparelho"): cria uma história nova e devolve o que enviar */
+  iniciar() { D.sync.linhagem = novaLinhagem(); carimbar(); salvar(); return montarPayload(); },
+  /* devolve {payload, mudou} ou {precisaEscolha: "sem-vinculo" | "outra-historia"} */
+  mesclar(remoto) {
+    validarPayload(remoto);
+    const s = D.sync;
+    if (!s.linhagem) return { precisaEscolha: "sem-vinculo" };
+    if (remoto.linhagem !== s.linhagem) return { precisaEscolha: "outra-historia" };
+    carimbar();
+    const antes = JSON.stringify(Object.keys(visoes(D)).sort()) + JSON.stringify(visoes(D));
+    const m = mesclarEstado(estadoLocal(), estadoDePayload(remoto));
+    aplicarVisoes(D, m.v); s.t = m.t; s.apagados = m.ap; reiniciarBase(); s.ultima = agora(); gravar();
+    const mudou = antes !== JSON.stringify(Object.keys(visoes(D)).sort()) + JSON.stringify(visoes(D));
+    return { payload: montarPayload(), mudou };
+  },
+  /* "baixar da nuvem": este aparelho passa a ter exatamente o que está na nuvem */
+  usarNuvem(remoto) {
+    validarPayload(remoto); copiaSeguranca("antes_de_baixar");
+    const d = normalizar({ ...remoto.dados, config: { ...D.config, meta_poupanca: remoto.dados.meta_poupanca } });
+    d.sync = { ...D.sync, linhagem: remoto.linhagem, t: clone(remoto.t || {}), apagados: clone(remoto.apagados || {}) };
+    D = d; reiniciarBase(); gravar();
+    return { payload: montarPayload(), mudou: true };
+  },
+  /* "juntar": traz os dados deste aparelho para a história da nuvem, sem duplicar o que for igual */
+  juntar(remoto) {
+    validarPayload(remoto); copiaSeguranca("antes_de_juntar");
+    const R = remoto.dados, now = agora();
+    const fp = { l: (x) => [x.data, x.tipo, x.categoria, x.descricao, x.forma, x.valor].join("|"), r: (x) => [x.descricao, x.tipo, x.valor, x.dia, x.inicio].join("|"),
+      p: (x) => [x.descricao, x.valor_parcela, x.n_parcelas, x.mes_ini, x.ano_ini].join("|"), m: (x) => [x.nome, x.objetivo, x.prazo || ""].join("|") };
+    const indice = (lista, f) => { const m = new Map(); for (const x of lista) { const k = f(x); (m.get(k) || m.set(k, []).get(k)).push(x); } return m; };
+    const casar = (idx, f, x) => { const c = idx.get(f(x)); return c && c.length ? c.shift() : null; };
+    const ridMap = new Map(), recs = [], iRec = indice(R.recorrentes, fp.r);
+    for (const r of D.recorrentes) { const par = casar(iRec, fp.r, r); if (par) ridMap.set(r.id, par.id); else { const novo = { ...r, id: novoId() }; ridMap.set(r.id, novo.id); recs.push(novo); } }
+    const lidMap = new Map(), lancs = [], usados = new Set(R.lancamentos.map((x) => x.id)), iLanc = indice(R.lancamentos, fp.l);
+    for (const l of D.lancamentos) {
+      const par = casar(iLanc, fp.l, l); if (par) { lidMap.set(l.id, par.id); continue; }
+      const rid = l.recorrente_id == null ? null : (ridMap.get(l.recorrente_id) ?? null);
+      let id = rid == null ? novoId() : idRec(rid, l.data.slice(0, 7)); if (usados.has(id)) id = novoId(); usados.add(id);
+      lidMap.set(l.id, id); lancs.push({ ...l, id, recorrente_id: rid });
+    }
+    const parcs = [], iParc = indice(R.parcelamentos, fp.p); for (const p of D.parcelamentos) if (!casar(iParc, fp.p, p)) parcs.push({ ...p, id: novoId() });
+    const metas = [], iMeta = indice(R.metas, fp.m); for (const m of D.metas) if (!casar(iMeta, fp.m, m)) metas.push({ ...m, id: novoId() });
+    const ocs = []; for (const o of D.ocorrencias) { const rid = ridMap.get(o.recorrente_id); if (rid == null) continue; ocs.push({ ...o, recorrente_id: rid, lancamento_id: o.lancamento_id == null ? null : (lidMap.get(o.lancamento_id) ?? null) }); }
+    D.recorrentes = recs; D.lancamentos = lancs; D.parcelamentos = parcs; D.metas = metas; D.ocorrencias = ocs;
+    D.sync = { ...D.sync, linhagem: remoto.linhagem, t: {}, apagados: {} };
+    const v = visoes(D); for (const k in v) if ("lpmro".includes(k[0])) D.sync.t[k] = now;   // o que é só deste aparelho entra com o horário de agora
+    reiniciarBase();
+    const m = mesclarEstado(estadoLocal(), estadoDePayload(remoto));
+    aplicarVisoes(D, m.v); D.sync.t = m.t; D.sync.apagados = m.ap; reiniciarBase(); D.sync.ultima = agora(); gravar();
+    return { payload: montarPayload(), mudou: true };
+  },
+  desvincular() { D.sync = { ...D.sync, linhagem: null, t: {}, apagados: {}, ultima: null }; salvar(); },
+};
+function trocarDados(novo) {   // restaurar backup / apagar tudo: conta como alteração normal (propaga na sincronização)
+  novo.sync = D.sync; D = novo; salvar();
+}
+function copiaDisponivel() { try { for (const k of [CHAVE_COPIA, CHAVE_COPIA_V2]) if (localStorage.getItem(k)) return k; } catch (e) { /* ok */ } return null; }
+
+/* ====================================================================
+   NUVEM — Google Drive (pasta oculta do app: só o Bolso enxerga)
+   Login pelo Google Identity Services; o arquivo "bolso_sync.json" fica na appDataFolder.
+   ==================================================================== */
+const GOOGLE_CLIENT_ID = "662813586303-4bq8qm0kff1994cl5p0tk4rvm2r9hmqo.apps.googleusercontent.com";
+const ESCOPO_DRIVE = "https://www.googleapis.com/auth/drive.appdata";
+const ARQ_NUVEM = "bolso_sync.json";
+const Nuvem = { token: null, expira: 0, estado: "off", msg: "", ocupado: false, repetir: false, timer: null };
+
+function carregarGsi() {
+  if (window.google?.accounts?.oauth2) return Promise.resolve();
+  return new Promise((ok, falha) => {
+    const s = document.createElement("script"); s.src = "https://accounts.google.com/gsi/client"; s.async = true;
+    s.onload = () => (window.google?.accounts?.oauth2 ? ok() : falha(Object.assign(new Error("Não consegui carregar o login do Google."), { codigo: "rede" }))); s.onerror = () => falha(Object.assign(new Error("Sem conexão com o Google. Verifique a internet."), { codigo: "rede" }));
+    document.head.appendChild(s);
+  });
+}
+async function pedirToken(modo) {   // modo: "manual" (pode abrir a janela de login) | "silencioso"
+  if (Nuvem.token && Date.now() < Nuvem.expira - 60000) return Nuvem.token;
+  await carregarGsi();
+  return new Promise((ok, falha) => {
+    const cli = google.accounts.oauth2.initTokenClient({
+      client_id: GOOGLE_CLIENT_ID, scope: ESCOPO_DRIVE,
+      callback: (r) => {
+        if (r.error) falha(Object.assign(new Error(r.error === "access_denied" ? "Permissão negada no Google." : "Não consegui entrar no Google (" + r.error + ")."), { codigo: r.error }));
+        else { Nuvem.token = r.access_token; Nuvem.expira = Date.now() + (+r.expires_in || 3600) * 1000; ok(r.access_token); }
+      },
+      error_callback: (e) => falha(Object.assign(new Error(e?.type === "popup_closed" ? "Login cancelado." : e?.type === "popup_failed_to_open" ? "O navegador bloqueou a janela de login. Permita pop-ups para este site e tente de novo." : "Não consegui entrar no Google."), { codigo: e?.type || "erro" })),
+    });
+    cli.requestAccessToken({ prompt: modo === "manual" ? "" : "none" });
+  });
+}
+async function driveFetch(url, opts = {}, leitura = "json") {
+  let r;
+  try { r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + Nuvem.token } }); }
+  catch (e) { throw Object.assign(new Error("Sem internet ou o Google está inacessível."), { codigo: "rede" }); }
+  if (r.status === 401) { Nuvem.token = null; throw Object.assign(new Error("A sessão do Google expirou. Toque para sincronizar de novo."), { codigo: "sessao" }); }
+  if (r.status === 403 || r.status === 429) throw Object.assign(new Error("O Google recusou o pedido (" + r.status + "). Tente de novo em alguns minutos."), { codigo: "limite" });
+  if (!r.ok) throw Object.assign(new Error("O Google Drive respondeu com erro " + r.status + "."), { codigo: "http" });
+  return leitura === "texto" ? r.text() : r.json();
+}
+async function acharArquivoNuvem() {
+  const q = encodeURIComponent(`name='${ARQ_NUVEM}' and trashed=false`);
+  const r = await driveFetch(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=10`);
+  return (r.files || [])[0] || null;
+}
+async function lerNuvem(id) { const t = await driveFetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`, {}, "texto"); try { return JSON.parse(t); } catch { throw new Error("O arquivo da nuvem está corrompido."); } }
+async function gravarNuvem(id, payload) {
+  let r;
+  if (id) r = await driveFetch(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media&fields=id,modifiedTime`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  else {
+    const lim = "bolso" + Date.now().toString(36);
+    const corpo = `--${lim}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: ARQ_NUVEM, parents: ["appDataFolder"] })}\r\n--${lim}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(payload)}\r\n--${lim}--`;
+    r = await driveFetch(`https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime`, { method: "POST", headers: { "Content-Type": `multipart/related; boundary=${lim}` }, body: corpo });
+  }
+  if (r?.modifiedTime) { const dif = Date.parse(r.modifiedTime) - Date.now(); D.sync.deslocamento = Math.abs(dif) > 5000 ? dif : 0; }   // corrige relógio do aparelho com o do Google
+  return r;
+}
+const canon = (x) => (Array.isArray(x) ? "[" + x.map(canon).join(",") + "]" : x && typeof x === "object" ? "{" + Object.keys(x).sort().map((k) => JSON.stringify(k) + ":" + canon(x[k])).join(",") + "}" : JSON.stringify(x));
+const sigPayload = (p) => { const e = estadoDePayload(p); return canon({ l: p.linhagem, v: e.v, t: e.t, a: e.ap }); };
+const qtdLanc = (p) => (p?.dados?.lancamentos || []).length;
+
+function definirNuvem(estado, msg = "") {
+  Nuvem.estado = estado; Nuvem.msg = msg;
+  const b = document.getElementById("nuvem"); if (!b) return;
+  const on = !!D?.sync?.conectado; b.hidden = !on;
+  b.textContent = { ok: "☁ ✓", sincronizando: "☁ …", erro: "☁ !", reconectar: "☁ ↻", off: "☁" }[estado] || "☁";
+  b.title = msg || { ok: "Sincronizado", sincronizando: "Sincronizando…", reconectar: "Toque para sincronizar" }[estado] || "";
+}
+function escolherPrimeira(motivo, remoto) {
+  return new Promise((resolve) => {
+    let feito = false; const fim = (v) => { if (!feito) { feito = true; resolve(v); } };
+    const aqui = D.lancamentos.length, la = qtdLanc(remoto);
+    abrirForm({
+      titulo: "Conectar este aparelho",
+      nota: (motivo === "sem-vinculo" ? "Achei dados do Bolso na sua conta Google, e este aparelho também tem dados." : "Os dados da nuvem vêm de outra origem (um aparelho que não estava ligado a este).") +
+        `\n\nNa nuvem: ${la} lançamento(s). Neste aparelho: ${aqui}.\n\nJuntar traz o que só existe aqui para a nuvem e não duplica o que for igual. Antes de qualquer opção, o Bolso guarda uma cópia de segurança dos dados deste aparelho.`,
+      campos: [], salvarTxt: "Juntar os dois (recomendado)", foco: false, aoFechar: () => fim(null),
+      aoSalvar() { fim("juntar"); },
+      extras: [
+        { txt: "Usar só os da nuvem", perigo: true, fn: () => { if (!confirm("Os dados deste aparelho serão SUBSTITUÍDOS pelos da nuvem. Continuar?")) return false; fim("baixar"); } },
+        { txt: "Usar só os deste aparelho", perigo: true, fn: () => { if (!confirm("Os dados da nuvem serão SUBSTITUÍDOS pelos deste aparelho. Outros aparelhos conectados vão precisar escolher de novo. Continuar?")) return false; fim("enviar"); } },
+      ],
+    });
+    $("#folha").querySelector(".muted").style.whiteSpace = "pre-line";
+  });
+}
+/* modo: "manual" (toque do usuário) | "auto" (depois de uma alteração) | "inicio" (ao abrir o app) */
+async function sincronizar(modo = "manual") {
+  if (Nuvem.ocupado) { Nuvem.repetir = true; return; }
+  if (navigator.onLine === false) { if (modo === "manual") toast("Sem internet. Sincronizo quando voltar."); return; }
+  if (modo !== "manual" && !D.sync.conectado) return;
+  Nuvem.ocupado = true; definirNuvem("sincronizando");
+  try {
+    try { await pedirToken(modo === "manual" ? "manual" : "silencioso"); }
+    catch (e) { if (modo !== "manual") { definirNuvem("reconectar", "Toque para sincronizar"); return; } throw e; }
+    const arq = await acharArquivoNuvem(), remoto = arq ? await lerNuvem(arq.id) : null;
+    let sobe = null, mudou = false;
+    if (!remoto) { sobe = D.sync.linhagem ? (carimbar(), montarPayload()) : Sync.iniciar(); }
+    else {
+      validarPayload(remoto);
+      let r = Sync.mesclar(remoto);
+      if (r.precisaEscolha) {
+        const esc = r.precisaEscolha === "sem-vinculo" && vazioTudo() ? "baixar" : await escolherPrimeira(r.precisaEscolha, remoto);
+        if (!esc) { definirNuvem(D.sync.conectado ? "ok" : "off"); return; }
+        r = esc === "juntar" ? Sync.juntar(remoto) : esc === "baixar" ? Sync.usarNuvem(remoto) : { payload: Sync.iniciar(), mudou: false, forcar: true };
+      }
+      mudou = r.mudou; sobe = r.forcar || sigPayload(r.payload) !== sigPayload(remoto) ? r.payload : null;
+    }
+    if (sobe) await gravarNuvem(arq?.id, sobe);
+    D.sync.conectado = true; D.sync.ultima = agora(); gravar();
+    definirNuvem("ok", "Sincronizado");
+    if (mudou || modo === "manual" || !remoto) { render(); }
+    if (modo === "manual") toast(mudou ? "Sincronizado: dados atualizados" : "Sincronizado");
+  } catch (e) {
+    const sessao = e.codigo === "sessao" || e.codigo === "interaction_required" || e.codigo === "login_required";
+    definirNuvem(sessao ? "reconectar" : "erro", e.message || String(e));
+    if (modo === "manual" || (modo !== "manual" && !sessao && e.codigo !== "rede")) toast(e.message || "Não consegui sincronizar.");
+  } finally {
+    Nuvem.ocupado = false;
+    if (Nuvem.repetir) { Nuvem.repetir = false; agendarSync(1500); }
+  }
+}
+function agendarSync(ms = 4000) {
+  try { if (!D?.sync?.conectado || Nuvem.estado === "reconectar") return; clearTimeout(Nuvem.timer); Nuvem.timer = setTimeout(() => sincronizar("auto"), ms); } catch (e) { /* ok */ }
+}
+function desconectarNuvem() {
+  try { if (Nuvem.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(Nuvem.token, () => {}); } catch (e) { /* ok */ }
+  Nuvem.token = null; clearTimeout(Nuvem.timer); D.sync.conectado = false; D.sync.ultima = null; gravar(); definirNuvem("off");
+}
+function textoUltimaSync() {
+  const u = D.sync.ultima; if (!u) return "ainda não sincronizou";
+  const d = new Date(u), hoje = new Date(), hh = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === hoje.toDateString() ? `hoje às ${hh}` : `${pad(d.getDate())}/${pad(d.getMonth() + 1)} às ${hh}`;
+}
+
 const vazioTudo = () => !D.lancamentos.length && !D.parcelamentos.length && !D.metas.length && !D.recorrentes.length;
 
 /* --- categorias e formas --- */
@@ -373,7 +670,7 @@ function validarLanc(l) {
 }
 function inserirLanc(l) {
   validarLanc(l);
-  const r = { id: novoId(), data: l.data, tipo: l.tipo, categoria: l.categoria, descricao: (l.descricao || "").trim(),
+  const r = { id: l.id ?? novoId(), data: l.data, tipo: l.tipo, categoria: l.categoria, descricao: (l.descricao || "").trim(),
     forma: l.forma || "", valor: r2(l.valor), recorrente_id: l.recorrente_id ?? null };
   D.lancamentos.push(r); return r;
 }
@@ -515,7 +812,7 @@ function checarOcorrencia(rid, k) {
 }
 function confirmarOcorrencia(rid, k, data, valor) {   // "Fiz": cria o lançamento real do mês
   const r = checarOcorrencia(rid, k), [a, m] = k.split("-").map(Number);
-  const l = inserirLanc({ data: data || dataOcorrencia(r, a, m), tipo: r.tipo, categoria: r.categoria, descricao: r.descricao, forma: r.forma, valor: valor == null ? r.valor : valor, recorrente_id: rid });
+  const l = inserirLanc({ data: data || dataOcorrencia(r, a, m), tipo: r.tipo, categoria: r.categoria, descricao: r.descricao, forma: r.forma, valor: valor == null ? r.valor : valor, recorrente_id: rid, id: idRec(rid, k) });
   D.ocorrencias = D.ocorrencias.filter((o) => !(o.recorrente_id === rid && o.ano_mes === k));
   D.ocorrencias.push({ recorrente_id: rid, ano_mes: k, status: "confirmado", lancamento_id: l.id });
   return l.id;
@@ -535,7 +832,7 @@ function gerarRecorrentes(hoje = hojeISO()) {
     while (idxMes(a, m) <= idxMes(ha, hm)) {
       const data = `${a}-${pad(m)}-${pad(Math.min(r.dia, diasNoMes(a, m)))}`;
       if (data > hoje || (r.fim && data > r.fim)) break;
-      if (data >= r.inicio && !res.has(`${r.id}|${ym(a, m)}`)) { inserirLanc({ data, tipo: r.tipo, categoria: r.categoria, descricao: r.descricao, forma: r.forma, valor: r.valor, recorrente_id: r.id }); res.add(`${r.id}|${ym(a, m)}`); criados++; }
+      if (data >= r.inicio && !res.has(`${r.id}|${ym(a, m)}`)) { inserirLanc({ data, tipo: r.tipo, categoria: r.categoria, descricao: r.descricao, forma: r.forma, valor: r.valor, recorrente_id: r.id, id: idRec(r.id, ym(a, m)) }); res.add(`${r.id}|${ym(a, m)}`); criados++; }
       ultimo = ym(a, m); [a, m] = somarMeses(a, m, 1);
     }
     r.ultimo_gerado = ultimo;
@@ -806,7 +1103,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { 
 
 /* --- janelas de formulário --- */
 let fechaForm = null;
-function fecharForm() { $("#modal").classList.remove("on"); $("#folha").innerHTML = ""; fechaForm = null; }
+function fecharForm() { const f = fechaForm; fechaForm = null; $("#modal").classList.remove("on"); $("#folha").innerHTML = ""; if (f) f(); }
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") fecharForm(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#modal").classList.contains("on")) fecharForm(); });
 
@@ -848,6 +1145,7 @@ function abrirForm(cfg) {
     cfg.campos.map(campoHtml).join("") +
     `<div class="acoes">${(cfg.extras || []).map((x, i) => `<button class="btn ${x.perigo ? "perigo esq" : ""}" data-extra="${i}">${esc(x.txt)}</button>`).join("")}` +
     `<button class="btn" data-fechar>Cancelar</button>${cfg.salvarOutro ? `<button class="btn" data-salvar="outro">Salvar + outro</button>` : ""}<button class="btn pri" data-salvar="1">${esc(cfg.salvarTxt || "Salvar")}</button></div>`;
+  fechaForm = cfg.aoFechar || null;
   $("#modal").classList.add("on");
   const erro = (m) => { const e = $("#f_erro"); e.textContent = m; e.classList.toggle("on", !!m); if (m) e.scrollIntoView({ block: "nearest" }); };
   const tentar = (fn) => { try { erro(""); return fn(); } catch (e) { erro(e.message || String(e)); return false; } };
@@ -1081,6 +1379,7 @@ let _ro; function observarGraficos() { _ro?.disconnect(); if (!window.ResizeObse
 const kpi = (cls, t, v, n = "", nCls = "", acao = "") => `<div class="kpi ${cls}"${acao ? ` data-a="${acao}" style="cursor:pointer"` : ""}><div class="t">${t}</div><div class="v">${v}</div><div class="n ${nCls}">${n}</div></div>`;
 function bannersPainel(r) {
   let h = "";
+  if (D.sync.conectado && Nuvem.estado === "reconectar") h += `<button class="banner" data-a="nuvem"><span>☁ Toque para sincronizar com o Google Drive</span><span>›</span></button>`;
   if (r.n_pendentes) h += `<button class="banner" data-a="nav" data-p="rec"><span>⏰ ${r.n_pendentes} item(ns) para confirmar em Recorrentes</span><span>›</span></button>`;
   const d = diasParaLembrarBackup();
   if (d != null) h += `<div class="banner" style="cursor:default"><span>💾 Faz ${d} dias que você não faz backup dos seus dados.</span><span style="white-space:nowrap"><button class="btn peq" data-a="exportJson">Fazer agora</button> <button class="btn peq" data-a="adiarBackup">Depois</button></span></div>`;
@@ -1192,17 +1491,20 @@ function pMais() {
 }
 function pAjustes() {
   const tema = D.config.tema, tam = (() => { try { return (localStorage.getItem(CHAVE) || "").length; } catch { return 0; } })();
-  return `<div class="titulo-sec">Arquivos</div><div class="card nopad lista">
+  const nuv = D.sync.conectado
+    ? `<div class="card"><div style="font-weight:600">☁ Conectado ao Google Drive</div><div class="muted" style="font-size:13px;margin:4px 0 8px">Última sincronização: ${textoUltimaSync()}${Nuvem.estado === "erro" ? `<br><span style="color:var(--ruim,#c0392b)">${esc(Nuvem.msg)}</span>` : ""}</div><div class="acoes" style="justify-content:flex-start"><button class="btn pri peq" data-a="nuvem">Sincronizar agora</button><button class="btn peq" data-a="nuvemDesconectar">Desconectar</button></div></div>`
+    : `<div class="card"><div style="font-weight:600">☁ Sincronizar com o Google Drive</div><div class="muted" style="font-size:13px;margin:4px 0 8px">Use o Bolso em mais de um aparelho. Seus dados ficam numa pasta oculta do seu Google Drive, que só o Bolso acessa. Continua funcionando sem internet e sincroniza quando ela voltar.</div><div class="acoes" style="justify-content:flex-start"><button class="btn pri peq" data-a="nuvem">Conectar com Google</button></div></div>`;
+  return `<div class="titulo-sec">Sincronização</div>${nuv}<div class="titulo-sec">Arquivos</div><div class="card nopad lista">
     <button class="item" data-a="importXlsx"><div class="corpo"><b>Importar planilha do Excel</b><small>A planilha original de controle financeiro ou a versão 2 (.xlsx)</small></div><span class="muted">›</span></button>
     <button class="item" data-a="importJson"><div class="corpo"><b>Restaurar backup do Bolso (.json)</b><small>Substitui todos os dados atuais pelos do arquivo</small></div><span class="muted">›</span></button>
     <button class="item" data-a="exportJson"><div class="corpo"><b>Exportar backup (.json)</b><small>Guarde esse arquivo: é a única cópia dos seus dados fora deste aparelho</small></div><span class="muted">›</span></button>
     <button class="item" data-a="exportCsv"><div class="corpo"><b>Exportar lançamentos (CSV)</b><small>Abre direto no Excel</small></div><span class="muted">›</span></button></div>
   <div class="titulo-sec">Aparência</div><div class="card"><div class="campo" style="margin:0"><label>Tema</label><select data-tema><option value="auto"${tema === "auto" ? " selected" : ""}>Automático (segue o aparelho)</option><option value="escuro"${tema === "escuro" ? " selected" : ""}>Escuro</option><option value="claro"${tema === "claro" ? " selected" : ""}>Claro</option></select></div></div>
   <div class="titulo-sec">Seus dados</div><div class="card"><div class="muted" style="font-size:13px">Tudo fica guardado só neste navegador/aparelho (${(tam / 1024).toFixed(0)} KB usados). Nada é enviado para a internet. Se você limpar os dados do navegador, ou trocar de aparelho, os dados <b>não</b> vêm junto: por isso, faça um backup de vez em quando.</div>
-    ${(() => { try { return localStorage.getItem(CHAVE_COPIA) ? `<div class="muted" style="font-size:13px;margin-top:8px">Uma cópia dos seus dados da versão anterior foi guardada automaticamente neste aparelho na atualização. <button class="btn peq" data-a="restaurarCopia">Restaurar essa cópia</button></div>` : ""; } catch (e) { return ""; } })()}
+    ${(() => { try { return copiaDisponivel() ? `<div class="muted" style="font-size:13px;margin-top:8px">Uma cópia dos seus dados da versão anterior foi guardada automaticamente neste aparelho na atualização. <button class="btn peq" data-a="restaurarCopia">Restaurar essa cópia</button></div>` : ""; } catch (e) { return ""; } })()}
     <div class="acoes" style="justify-content:flex-start"><button class="btn perigo peq" data-a="apagarTudo">Apagar todos os dados</button></div></div>
   <input type="file" id="arq-xlsx" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><input type="file" id="arq-json" accept=".json,application/json" hidden>
-  <div class="rodape-lista" style="text-align:center">Bolso Web ${VERSAO_APP} · ${ASSINATURA} · funciona offline depois de aberto uma vez</div>`;
+  <div class="rodape-lista" style="text-align:center">Bolso Web ${VERSAO_APP} · ${ASSINATURA} · funciona offline depois de aberto uma vez<br><a href="sobre.html" target="_blank" rel="noopener">Sobre</a> · <a href="privacidade.html" target="_blank" rel="noopener">Política de Privacidade</a></div>`;
 }
 const VIEWS = { painel: pPainel, lanc: pLanc, parc: pParc, orc: pOrc, metas: pMetas, rec: pRec, cats: pCats, ajustes: pAjustes, mais: pMais };
 
@@ -1224,6 +1526,8 @@ function render() {
 
 /* --- ações (cliques) --- */
 const ACOES = {
+  nuvem: () => sincronizar("manual"),
+  nuvemDesconectar: () => { if (confirm("Desconectar do Google Drive neste aparelho? Seus dados continuam aqui e na nuvem.")) { desconectarNuvem(); render(); toast("Desconectado"); } },
   nav: (d) => { ui.pagina = d.p; render(); window.scrollTo(0, 0); },
   mes: (d) => { [ui.ano, ui.mes] = somarMeses(ui.ano, ui.mes, +d.d); render(); },
   hoje: () => { const h = new Date(); ui.ano = h.getFullYear(); ui.mes = h.getMonth() + 1; render(); },
@@ -1242,7 +1546,7 @@ const ACOES = {
   novoRec: () => formRec(),
   confirmarOc: (d) => formConfirmar(+d.rid, d.k),
   adiarBackup: () => { D.config.lembrete_visto = hojeISO(); salvar(); render(); },
-  restaurarCopia: () => { const t = localStorage.getItem(CHAVE_COPIA); if (t && confirm("Restaurar os dados como estavam antes da atualização? Os dados atuais serão substituídos.")) { const tema = D.config.tema; D = normalizar(JSON.parse(t)); D.config.tema = tema; D.config.boas_vindas = true; gerarRecorrentes(); salvar(); aplicarTema(); render(); toast("Cópia restaurada"); } },
+  restaurarCopia: () => { const t = copiaDisponivel() && localStorage.getItem(copiaDisponivel()); if (t && confirm("Restaurar os dados como estavam antes da atualização? Os dados atuais serão substituídos.")) { const tema = D.config.tema, n = normalizar(JSON.parse(t)); n.config.tema = tema; n.config.boas_vindas = true; trocarDados(n); gerarRecorrentes(); salvar(); aplicarTema(); render(); toast("Cópia restaurada"); } },
   editRec: (d) => formRec(D.recorrentes.find((r) => r.id === +d.id)),
   addCat: (d) => d.tipo === "Forma" ? formNome("Nova forma de pagamento", "", null, (n) => addForma(n)) : formNome(`Nova categoria de ${d.tipo.toLowerCase()}`, "", d.tipo === "Despesa" ? "Variável" : null, (n, nat) => addCategoria(n, d.tipo, nat)),
   editCat: (d) => {
@@ -1252,13 +1556,13 @@ const ACOES = {
   },
   importXlsx: () => $("#arq-xlsx").click(),
   importJson: () => $("#arq-json").click(),
-  exportJson: () => { D.config.ultimo_backup = hojeISO(); salvar(); baixar(`bolso_backup_${hojeISO()}.json`, JSON.stringify(D, null, 1), "application/json"); toast("Backup salvo"); },
+  exportJson: () => { D.config.ultimo_backup = hojeISO(); salvar(); baixar(`bolso_backup_${hojeISO()}.json`, JSON.stringify({ ...D, sync: undefined }, null, 1), "application/json"); toast("Backup salvo"); },
   exportCsv: () => {
     const linhas = [["Data", "Tipo", "Categoria", "Descrição", "Forma de Pagamento", "Valor (R$)"], ...listarLanc().reverse().map((l) => [fmtData(l.data), l.tipo, l.categoria, l.descricao, l.forma, l.valor.toFixed(2).replace(".", ",")])];
     baixar("lancamentos.csv", "﻿" + linhas.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n"), "text/csv;charset=utf-8");
     toast(`${D.lancamentos.length} lançamento(s) exportado(s)`);
   },
-  apagarTudo: () => { if (confirm("Apagar TODOS os dados do Bolso neste aparelho? Isso não pode ser desfeito.\n\nFaça um backup antes, se quiser guardar algo.") && confirm("Tem certeza mesmo?")) { const tema = D.config.tema; D = semear(); D.config.tema = tema; D.config.boas_vindas = true; salvar(); aplicarTema(); render(); toast("Dados apagados"); } },
+  apagarTudo: () => { if (confirm("Apagar TODOS os dados do Bolso neste aparelho? Isso não pode ser desfeito." + (D.sync.conectado ? "\n\nCom a sincronização ligada, isso também apaga os dados da nuvem e dos outros aparelhos." : "") + "\n\nFaça um backup antes, se quiser guardar algo.") && confirm("Tem certeza mesmo?")) { const tema = D.config.tema, n = semear(); n.config.tema = tema; n.config.boas_vindas = true; trocarDados(n); aplicarTema(); render(); toast("Dados apagados"); } },
   instalar: async () => { if (window._instalar) { window._instalar.prompt(); window._instalar = null; fecharForm(); } },
 };
 document.addEventListener("click", (e) => { const el = e.target.closest("[data-a]"); if (el && ACOES[el.dataset.a]) ACOES[el.dataset.a](el.dataset, e); });
@@ -1282,7 +1586,7 @@ document.addEventListener("change", async (e) => {
     try {
       const o = JSON.parse(await t.files[0].text());
       if (!o || !Array.isArray(o.lancamentos) || !Array.isArray(o.categorias)) throw new Error("Esse arquivo não parece ser um backup do Bolso.");
-      if (confirm("Restaurar vai SUBSTITUIR todos os dados atuais pelos do backup. Continuar?")) { const tema = D.config.tema; D = normalizar(o); if (!o.config?.tema) D.config.tema = tema; D.config.boas_vindas = true; gerarRecorrentes(); salvar(); aplicarTema(); render(); toast("Backup restaurado"); }
+      if (confirm("Restaurar vai SUBSTITUIR todos os dados atuais pelos do backup." + (D.sync.conectado ? " Com a sincronização ligada, a mudança também vai para a nuvem e para os outros aparelhos." : "") + " Continuar?")) { const tema = D.config.tema, n = normalizar(o); if (!o.config?.tema) n.config.tema = tema; n.config.boas_vindas = true; trocarDados(n); gerarRecorrentes(); salvar(); aplicarTema(); render(); toast("Backup restaurado"); }
     } catch (err) { alert("Não consegui restaurar:\n" + (err.message || err)); }
     t.value = "";
   }
@@ -1300,17 +1604,19 @@ function boasVindas() {
   $("#folha").querySelector(".muted").style.whiteSpace = "pre-line";
 }
 function iniciar() {
-  D = carregar(); aplicarTema(); if (migrouAgora) salvar();
+  D = carregar(); reiniciarBase(); aplicarTema(); if (migrouAgora) salvar();
   if (gerarRecorrentes()) salvar();
-  render();
+  render(); definirNuvem(D.sync.conectado ? "reconectar" : "off");
+  if (D.sync.conectado) setTimeout(() => sincronizar("inicio"), 600);
+  window.addEventListener("online", () => { if (D.sync.conectado) sincronizar("inicio"); });
   setTimeout(boasVindas, 400);
   setInterval(() => { if (gerarRecorrentes()) { salvar(); render(); } }, 10 * 60 * 1000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && gerarRecorrentes()) { salvar(); render(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (gerarRecorrentes()) { salvar(); render(); } if (D.sync.conectado && Date.now() - (D.sync.ultima || 0) > 120000) sincronizar("inicio"); } });
   try { navigator.storage?.persist?.(); } catch { /* ok */ }
   window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); window._instalar = e; });
   if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register("sw.js").catch(() => {});
 }
-window.Bolso = { get D() { return D; }, set D(v) { D = v; }, previstosMes, pendencias, confirmarOcorrencia, pularOcorrencia, diasParaLembrarBackup, normalizar, carregar, resumoMes, serieAno, orcamentoMes, listarParc, listarMetas, importarXlsx, render, ui, salvar, gerarRecorrentes, parseValor, parseData, fmtMoeda };
+window.Bolso = { Nuvem, sincronizar, desconectarNuvem, Sync, mesclarEstado, visoes, carimbar, idRec, hash53, novoId, get D() { return D; }, set D(v) { D = v; }, previstosMes, pendencias, confirmarOcorrencia, pularOcorrencia, diasParaLembrarBackup, normalizar, carregar, resumoMes, serieAno, orcamentoMes, listarParc, listarMetas, importarXlsx, render, ui, salvar, gerarRecorrentes, parseValor, parseData, fmtMoeda };
 iniciar();
 </script>
 </body>

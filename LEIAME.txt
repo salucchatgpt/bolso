@@ -23,3 +23,15 @@ LEVAR SEUS DADOS
   - Faca backup de vez em quando (Ajustes > Exportar backup). Limpar os dados do navegador apaga tudo.
 
 ATUALIZAR O APP DEPOIS: troque o numero VERSAO em sw.js (ex.: bolso-web-3, depois bolso-web-4) e publique de novo.
+
+
+SINCRONIZAÇÃO COM O GOOGLE DRIVE (v1.2)
+- O app usa o login do Google e guarda os dados numa pasta oculta do Drive do próprio usuário
+  (escopo drive.appdata). Não há servidor seu nem custo.
+- O ID de cliente fica no index.html (GOOGLE_CLIENT_ID). No Google Cloud (Google Auth Platform):
+  * Clientes > "Bolso Web" > Origens JavaScript autorizadas: o endereço do site
+    (ex.: https://salucchatgpt.github.io), sem caminho e sem barra no fim.
+  * Público-alvo: publicar o app ("Em produção"), senão só e-mails cadastrados como
+    usuários de teste conseguem entrar.
+  * Se mudar o endereço do site, cadastre o novo endereço nas origens.
+- Ao publicar uma versão nova, troque o número em sw.js (VERSAO).

@@ -35,3 +35,36 @@ SINCRONIZAÇÃO COM O GOOGLE DRIVE (v1.2)
     usuários de teste conseguem entrar.
   * Se mudar o endereço do site, cadastre o novo endereço nas origens.
 - Ao publicar uma versão nova, troque o número em sw.js (VERSAO).
+
+
+PAGAR PARCELA EM PARTE, RESTANTE E JUROS (v1.3)
+- Lançamentos > + Novo lançamento: no topo aparece "Pagar algo previsto" com as parcelas em aberto e os recorrentes a confirmar.
+- Toque na parcela, informe o valor pago e a data. Se pagar menos, ela fica "Parcial · falta R$ X".
+- Se o restante não for pago até o fim do mês, ele passa para o mês seguinte (entra nas despesas de lá).
+- Se pagar mais do que faltava, o excedente é registrado como juros (o app avisa antes de salvar).
+- "Encerrar parcela" (na tela de pagamento) zera o que faltava, por exemplo se o banco perdoou ou renegociou.
+- Excluir o lançamento do pagamento devolve a parcela para pendente.
+- Parcelas marcadas como pagas do jeito antigo continuam iguais.
+
+RECORRENTE PAGO ANTES DO VENCIMENTO (v1.3)
+- Recorrentes previstos do mês (inclusive os automáticos, como a parcela do carro dia 10) aparecem em "Pagar algo previsto". Toque, informe a data e o valor pagos: ele vira lançamento e o app NÃO lança de novo no dia do vencimento.
+- Se você lançar um gasto avulso com o mesmo valor e categoria (ou descrição) de um previsto, o app pergunta se é o pagamento dele.
+- Na aba Recorrentes, tocar num previsto também permite marcar como pago.
+
+
+RECORRENTE PAGO EM PARTE E CARTÕES DE CRÉDITO (v1.4)
+- Recorrente: ao confirmar com valor menor, o app pergunta se o restante fica em aberto. Fica na lista "Pagar algo previsto" e passa para o mês seguinte se não for pago.
+- Cartões (Mais > Cartões): cadastre só um apelido, o dia de vencimento e, se quiser, o melhor dia de compra. Sem o melhor dia, o app usa 7 dias antes do vencimento.
+- Ao lançar uma despesa, escolha o cartão. A compra vai para a fatura certa e só conta como gasto quando você paga a fatura (Painel e Orçamento mostram pela categoria de cada compra).
+- Pagar fatura: Cartões > toque no cartão > Pagar fatura, ou em "Pagar algo previsto". Pagar menos deixa o restante em aberto (passa de mês); pagar mais registra juros.
+- Parcelamentos e recorrentes também podem ser no cartão.
+- ATENÇÃO: depois de atualizar um aparelho, atualize os outros também. A v1.4 usa um formato de dados novo e a versão antiga não consegue sincronizar com ele.
+
+
+COMPRA PARCELADA NO LANÇAMENTO NORMAL (v1.5)
+- Em Novo lançamento: ao escolher a forma Crédito (ou Crediário) aparece "Em quantas vezes?". O campo Cartão só aparece quando a forma é Crédito.
+- Cartão com "melhor dia": a 1ª parcela cai sozinha na fatura certa (compra antes do melhor dia vai para a fatura do mesmo ciclo, no dia ou depois vai para a seguinte).
+- Cartão sem melhor dia, ou Crediário: você escolhe o mês da 1ª parcela / da fatura.
+- O valor total é dividido pelo número de vezes; os centavos que sobram ficam na 1ª parcela.
+- A aba Parcelamentos continua mostrando tudo. No Painel, "Parcelas deste mês" é só informativo (as do cartão já estão na fatura e não somam de novo).
+- ATENÇÃO: atualize todos os aparelhos depois de subir a v1.5.

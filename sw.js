@@ -1,6 +1,6 @@
 // Service worker do Bolso: guarda o app no aparelho para abrir offline.
 // Ao publicar uma versao nova do app, troque o numero de VERSAO para forcar a atualizacao.
-const VERSAO = "bolso-web-5";
+const VERSAO = "bolso-web-14";
 const ARQUIVOS = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png",
   "./icon-maskable-512.png", "./apple-touch-icon.png", "./sobre.html", "./privacidade.html"];
 
